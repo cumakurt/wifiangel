@@ -56,6 +56,7 @@ Both the interactive dashboard and the plain listing return 1 for incomplete lis
 
 ## Contents
 
+- [Offline reports and diagnostics](#offline-reports-and-diagnostics)
 - [Offline dashboard](#offline-dashboard)
 - [Features](#features)
 - [Requirements](#requirements)
@@ -66,6 +67,7 @@ Both the interactive dashboard and the plain listing return 1 for incomplete lis
 - [Runtime files and reports](#runtime-files-and-reports)
 - [Repository layout](#repository-layout)
 - [Development](#development)
+- [Recent hardening changes](#recent-hardening-changes)
 - [License and disclaimer](#license-and-disclaimer)
 
 ---
@@ -78,24 +80,24 @@ Both the interactive dashboard and the plain listing return 1 for incomplete lis
 |------|----------------|
 | **Monitor mode** | Puts the chosen adapter into monitor mode via `airmon-ng` / `iw`, with interface resolution (e.g. `wlan0` → `wlan0mon`) through `WiFiAdapterManager`. Main menu option **7** switches back to managed mode. |
 | **Network discovery** | Passive scan using **`airodump-ng`** CSV export (`--band abg`). The scan loop skips a full re-parse when the CSV file has not changed, and each parse replaces the AP client set so departed stations leave deauth and targeting decisions. |
-| **Live scan UI** | While scanning from the main menu, a live Rich **table** updates and the menu waits for the scan instead of prompting, so drawing and input never interleave; **Ctrl+C** stops the scan and returns to the menu. |
-| **Target selection** | Choose a BSSID from discovered networks. The TUI shows an **assessment playbook**: AKM (PSK/SAE/802.1X/Open), capture mode (active vs passive), and the next existing module. PMF/SAE-only targets skip deauth. |
+| **Live scan UI** | While scanning from the main menu, a live Rich **table** updates and the menu holds its prompt until the scan stops, so drawing and input never interleave; **Ctrl+C** stops the scan and returns to the menu. |
+| **Target selection** | Choose a BSSID from discovered networks. The table's **Next** column shows the recommended module id, and the TUI shows an **assessment playbook**: AKM (PSK/SAE/802.1X/Open), capture mode (active vs passive), and the next existing module. PMF/SAE-only targets skip deauth. |
 
 ### Attack techniques menu
 
-All attack flows assume a **selected target** where applicable. The app asks for legal-use confirmation once at startup instead of repeating per-module confirmations.
+All attack flows assume a **selected target** where applicable. The app asks for legal-use confirmation once at startup instead of repeating per-module confirmations. Capture-only modules (handshake, deauth, PMKID, hybrid, WPS) verify that the interface is in **monitor mode** and enable it first instead of failing halfway.
 
 | # | Feature | Summary |
 |---|---------|---------|
-| **1** | **WPA / WPA2 / WPA3 handshake capture** | Advanced capture engine: `airodump-ng` plus optional `hcxdumptool` PMKID source, PMF/WPA3-aware deauthentication strategy, client prioritization, frame-level EAPOL replay scoring (cached while the pcap is unchanged), live quality telemetry, best-artifact promotion, manifest JSON, optional `.22000` export, and hashcat job queue integration. |
-| **2** | **Deauthentication** | Submenu: broadcast deauth to all associated clients, or targeted deauth to one client MAC (`aireplay-ng`). |
-| **3** | **PMKID capture** | `hcxdumptool` capture to `pcapng`, conversion with **`hcxpcapngtool`** to **22000** hash format, optional PMKID verification helpers. |
-| **4** | **Dictionary attack** | Run **`aircrack-ng`** (or related flow) against a captured handshake using a wordlist (defaults under `config/defaults.py`). The result table shows recovered passphrases. |
-| **5** | **Hybrid (handshake + PMKID)** | Combined capture path: `airodump-ng` handshake capture first, then a sequential `hcxdumptool` PMKID phase on the same radio (one tool at a time), followed by a dictionary crack attempt on the captured artifacts. |
+| **1** | **WPA / WPA2 / WPA3 handshake capture** | Advanced capture engine: `airodump-ng` capture with **PMF/WPA3-aware** deauthentication strategy, client prioritization, frame-level EAPOL replay scoring (cached while the pcap is unchanged), live quality telemetry, best-artifact promotion, manifest JSON, optional `.22000` export, and hashcat job queue integration. The `hcxdumptool` PMKID source runs as a **sequential phase after** `airodump-ng` releases the radio. |
+| **2** | **Deauthentication** | Submenu: broadcast deauth to all associated clients, or targeted deauth to one client MAC (`aireplay-ng`). The radio is **locked to the target channel** first and a non-zero `aireplay-ng` exit is reported as a failure, so a round is only reported complete when the tool succeeded. |
+| **3** | **PMKID capture** | `hcxdumptool` runs **on the target channel** and writes to `pcapng`, converted with **`hcxpcapngtool`** to **22000** hash format. Success requires a **PMKID record for the target AP** (the `MAC_AP` field of the `WPA*01` line), so a capture belonging to another network is not reported as success. Tool stdout is discarded instead of piped. |
+| **4** | **Dictionary attack** | Run **`aircrack-ng`** (or hashcat for PMKID/WPA3 hashes) against a captured handshake using a wordlist (defaults under `config/defaults.py`). Captures are discovered **recursively** under `handshake/`, including per-session subdirectories. Output is consumed by a **bounded reader thread**, so a silent tool cannot freeze the TUI. The result table shows recovered passphrases. |
+| **5** | **Hybrid (handshake + PMKID)** | Combined capture path: one bounded deauth burst (at most 5 clients, outside the refresh loop), `airodump-ng` handshake capture, then a **sequential `hcxdumptool` PMKID phase** on the same radio after the capture process stops. On timeout/cancel the cleanup only removes captures that do not reference the target, and a successful capture is followed by a dictionary crack attempt. |
 | **6** | **WPS attack** | **`reaver`**: Pixie Dust (`-K 1`) or PIN brute force, with live output in the TUI (requires WPS-enabled target). |
-| **7** | **Evil Twin lab** | **`hostapd`** + **`dnsmasq`** fake AP. Optional **lab captive portal** (HTTP + DNS sink) and **client isolation** with a two-lease AP reachability check. NAT uses scoped `WIFIANGEL_ET_*` chains (no host-wide `iptables -F`). The AP channel follows the target band (`hw_mode` `g`/`a`, including channels 12-13 and 5 GHz). Cancelling before hostapd starts restores the previous radio mode. Session `hostapd`/`dnsmasq` processes are stopped by PID on teardown. SSID defaults to the selected target, otherwise the most-probed client PNL name from the last scan. |
-| **8** | **Man-in-the-Middle toolkit** | Requires **`bettercap`**: interface + gateway selection, **parallel ping sweep** for live hosts (Ctrl+C cancels), ARP spoof + sniff caplet, Rich **Live** dashboard. NAT uses a scoped `WIFIANGEL_MITM_NAT` chain and never flushes the host firewall. Session logs under `logs/mitm/<timestamp>/`. |
-| **9** | **Hashcat job manager** | Queue dictionary, **rules** (`-r`), or **mask** (`-a 3`) jobs against `.22000` hashes; list status, show argv, **run a queued job** (Ctrl+C pauses it) and **resume with `--restore`**. Recovered passphrases are read from the potfile via `hashcat --show`. Jobs are stored with a file lock and atomic replace; a corrupt store is refused rather than overwritten. Same store as Tools → Technical intelligence. |
+| **7** | **Evil Twin lab** | **`hostapd`** + **`dnsmasq`** fake AP. Optional **lab captive portal** (HTTP + DNS sink) and **client isolation** with a two-lease AP reachability check. NAT uses scoped `WIFIANGEL_ET_*` chains (no host-wide `iptables -F`), and the success line is printed only after `sysctl` forwarding and the portal listener both succeed. The AP channel follows the target band (`hw_mode` `g`/`a`, including channels 12-13 and 5 GHz). Cancelling before hostapd starts restores the previous radio mode. DNS and conntrack reads are incremental, a crashed `hostapd`/`dnsmasq` is reaped before it is restarted, and session processes are owned by the cleanup path. SSID defaults to the selected target, otherwise the most-probed client PNL name from the last scan. |
+| **8** | **Man-in-the-Middle toolkit** | Requires **`bettercap`**: interface + gateway selection, **parallel ping sweep** for live hosts (Ctrl+C cancels), ARP spoof + sniff caplet, Rich **Live** dashboard. The host range comes from the interface **address and netmask** (with a bounded maximum), and name resolution plus `ifconfig`/`arp` probes run with timeouts so a stuck lookup cannot freeze the dashboard. NAT uses a scoped `WIFIANGEL_MITM_NAT` chain and never flushes the host firewall. Session logs under `logs/mitm/<timestamp>/`. |
+| **9** | **Hashcat job manager** | Queue dictionary, **rules** (`-r`), or **mask** (`-a 3`) jobs against `.22000` hashes; list status, show argv, **run a queued job** (Ctrl+C pauses it) and **resume with `--restore`**. Recovered passphrases are read from the potfile via `hashcat --show` and filtered to this job's target AP. Jobs are stored with a file lock and atomic replace; a corrupt store is refused rather than overwritten. Same store as Tools → Technical intelligence. |
 | **10** | **EAP lab AP** | Local **WPA-EAP** access point via **`hostapd` `eap_server`** (PEAP/TTLS, operator-chosen lab identity). Self-signed cert; **not** an external RADIUS relay. Same dual-radio / DHCP / optional portal path as the PSK Evil Twin lab. |
 
 ### Tools menu
@@ -126,16 +128,35 @@ Automated **lab-style** pipeline. Legal-use confirmation is requested once at st
 2. **Discovery** — **60 seconds** of **`airodump-ng`** with the same live network table used by the main menu scan.
 3. **Prioritization** — scores networks (clients, signal, cipher family, WPS, etc.) and shows a **prioritized table**.
 4. **Target selection** — comma-separated indices or explicit `all`; empty or invalid input cancels instead of broadening scope.
-5. **Sequential assessments** — one radio (`max_workers=1`); only networks **with observed clients**. Each worker runs **airodump** + **hcxdumptool**, **deauth** bursts (unless the playbook skips them), a **3–5 minute** capture window, then **`aircrack-ng`** / **`hashcat`** with process timeouts. **Live** status panel shows **per-target heartbeat**.
-6. **Results table** and summary statistics; artifacts under **`auto_hack_sessions/<timestamp>/`**. Result tables and text and HTML summaries show recovered passphrases. Protect all stored artifacts.
+5. **Skip report** — selections the playbook will not run (open, WEP and 802.1X targets, or any target with no associated stations) are listed with their reason in a **Skipped Targets** table and in the text report instead of being dropped silently.
+6. **Sequential assessments** — one radio (`max_workers=1`). Each worker runs a **bounded deauth** burst (at most 5 clients, serial), an **airodump-ng** capture window, then a **sequential `hcxdumptool` PMKID phase** once the radio is free, and finally **`aircrack-ng`** / **`hashcat`** with bounded timeouts and output. Handshake/PMKID evaluation runs on a **widening interval** (20 s up to 60 s) instead of every tick, and the radio is never shared by two capture tools. **Live** status panel shows **per-target heartbeat**.
+7. **Results table** and summary statistics; artifacts under **`auto_hack_sessions/<timestamp>/`**. Result tables and text and HTML summaries show recovered passphrases. Protect all stored artifacts.
 
-### Logging, NAT, and reports
+### Logging, NAT, and session hygiene
 
 - Repeated HTML exports from the same session retain the previous files. Later exports receive a unique suffix. Publishing requires hard links within the report directory.
 - Each session gets a private directory and isolated logs. Owner-only access is requested for newly created reports and logs.
 - Masked HTML omits network identifiers, filenames and log text. Private HTML keeps recent events and labels. The export reads up to 500 rows and 256 KiB per log. The original files are unchanged. A partial history notice appears if either limit applies.
 - Historical files may still contain passwords. Restrict access and review them before sharing. Redaction is best effort. Raw process output for the lab and MITM dashboards is discarded.
-- Closing an idle menu does not reset the adapter or restart NetworkManager. The shutdown routine retries a failed child process or adapter recovery once for transient errors. A persistent failure gives a nonzero exit status.
+- **Startup reconciliation** removes only this application's own scoped `WIFIANGEL_ET_*` / `WIFIANGEL_MITM_NAT` chains left by a killed session. It never flushes host tables and never changes the adapter mode automatically; if a previous run left an interface in monitor mode, it prints a warning so you can switch back deliberately.
+- The lab captive portal bounds the request body, the stored hit list and concurrent connections, and rejects oversized bodies with `413`.
+- Closing an idle menu does not reset the adapter or restart NetworkManager. The shutdown routine retries a failed child process or adapter recovery once for transient errors. Long-lived children started by scans, capture, labs and MITM are registered with `CommandRunner`, so exit attempts to reap all of them. A persistent failure gives a nonzero exit status.
+
+### Safety and correctness guarantees
+
+These behaviors are covered by regression tests and hold even when a tool misbehaves:
+
+| Area | Guarantee |
+|------|-----------|
+| Radio ownership | `airodump-ng` and `hcxdumptool` never run on the same interface at the same time; the PMKID phase starts only after the capture process stops. |
+| Capture truth | A handshake needs a non-zero handshake count and the target BSSID; a PMKID needs a `WPA*01` record whose `MAC_AP` field equals the target BSSID. |
+| Deauth truth | The radio is locked to the target channel and a non-zero `aireplay-ng` exit is reported as a failure. |
+| Cleanup safety | Only captures that do not reference the target are removed; a valid target capture is never deleted. |
+| Firewall scope | Only `WIFIANGEL_ET_*` / `WIFIANGEL_MITM_NAT` chains are created, verified and removed; host tables are never flushed. |
+| Startup recovery | A killed session's scoped chains are reconciled at startup; the adapter mode is never changed implicitly. |
+| Queue safety | A hashcat job store that cannot be parsed is left on disk and writes are refused. |
+| UI responsiveness | Long tool output is drained on a bounded reader thread, every probe has a timeout, and long-lived children are registered for session cleanup. |
+| Input bounds | Portal bodies, stored hits and concurrent connections, MITM host ranges, and log reads are all bounded. |
 
 ---
 
@@ -167,18 +188,19 @@ Installed packages: `rich`, `scapy`, `netifaces`, `bleak`, `zeroconf`.
 | Evil Twin / EAP lab AP | `hostapd`, `dnsmasq`, `openssl`; `iptables`, `iproute2` |
 | WPS | `reaver` |
 | MITM | `bettercap` |
+| Radio diagnostics | `rfkill`, `iw` (used read-only by the adapter info view) |
 | Optional helpers | `curl`, `macchanger`, `net-tools` (`ifconfig`); `pyrit` and `cowpatty` for extra handshake verification |
 
 Example:
 
 ```bash
 sudo apt update
-sudo apt install -y aircrack-ng hashcat hcxdumptool hcxtools hostapd dnsmasq openssl macchanger reaver curl iproute2 iptables
+sudo apt install -y aircrack-ng hashcat hcxdumptool hcxtools hostapd dnsmasq openssl macchanger reaver curl iproute2 iptables rfkill iw
 # Optional
-sudo apt install -y bettercap network-manager
+sudo apt install -y bettercap
 ```
 
-On startup, **`app.main`** also runs **`warn_optional_missing_tools`** so you see which optional binaries are missing before using specific menus.
+On startup, **`app.main`** also runs **`warn_optional_missing_tools`** so you see which optional binaries are missing before using specific menus. The optional list covers tools that are actually used; handshake verification uses `pyrit` and `cowpatty` when present and otherwise falls back to `aircrack-ng`.
 
 ---
 
@@ -206,7 +228,7 @@ chmod +x run.sh
 ./run.sh
 ```
 
-`run.sh` installs required system packages (when the distro/package manager is known), creates `.venv` from `requirements.txt`, and starts the TUI. WiFiAngel still needs **root** at runtime, so the script re-execs with `sudo` if you launched it as a normal user.
+`run.sh` installs required system packages (when the distro/package manager is known), creates `.venv` from `requirements.txt`, and starts the TUI. Package and pip installs run under a timeout (`WIFIANGEL_INSTALL_TIMEOUT`, default 900 s) and temporary installer files are removed on exit, so a stalled mirror cannot hang the launcher. WiFiAngel still needs **root** at runtime, so the script re-execs with `sudo` if you launched it as a normal user.
 
 Manual install remains:
 
@@ -235,7 +257,8 @@ The launcher:
 1. Verifies **root**, **OS**, and **Python imports**
 2. Creates **runtime directories** (`logs`, `tmp`, `handshake`, `auto_hack_sessions`)
 3. Warns about **optional** missing tools
-4. Shows the **welcome banner** and **main menu**
+4. Reconciles leftovers from an unclean previous run (only this app's `WIFIANGEL_*` chains; a leftover monitor interface is reported, not changed)
+5. Shows the **welcome banner** and **main menu**
 
 ![Welcome banner](images/welcome.png)
 
@@ -248,7 +271,7 @@ The launcher:
 | Key | Action |
 |-----|--------|
 | **1** | Start **monitor mode** on the configured adapter |
-| **2** | **Start or stop** network scan (**airodump-ng** CSV loop + live table) |
+| **2** | **Start** network scan (**airodump-ng** CSV loop + live table); **Ctrl+C** stops it |
 | **3** | **Select target network** from the current scan results |
 | **4** | Open **Attack techniques** submenu |
 | **5** | Open **Tools** submenu |
@@ -276,13 +299,13 @@ The launcher:
 
 **Ctrl+C** from the main menu stops an active scan or exits / returns depending on context. Unexpected crashes exit with code **1** after the same cleanup path.
 
-While a scan is running, the same menu shows a `LIVE` banner and the **Networks in range** table. Option **2** stops the scan.
+While a scan is running, the same menu shows a `LIVE` banner and the **Networks in range** table. The menu holds the prompt while the scan runs instead of reading input over the live table, so drawing and input never interleave; **Ctrl+C** stops the scan and returns to the menu.
 
 ![Main menu with live scan](images/main_menu_scan.png)
 
 ### Select target
 
-Option **3** lists discovered APs with the playbook **Next** column, then the **Assessment playbook** for the chosen BSSID.
+Option **3** lists discovered APs with the playbook module id in the **Next** column, then the **Assessment playbook** for the chosen BSSID.
 
 ![Select target](images/select_target.png)
 
@@ -292,7 +315,7 @@ Option **4** opens the attack list. The target banner shows AKM, capture mode, a
 
 ![Attack techniques](images/Attack_techniques.png)
 
-Deauthentication is a submenu: broadcast to all associated clients, or a single client MAC.
+Deauthentication is a submenu: broadcast to all associated clients, or a single client MAC. Both lock the radio to the target channel first and report a round as complete only when `aireplay-ng` returned success.
 
 ![Deauthentication](images/deauthentication.png)
 
@@ -300,7 +323,7 @@ Handshake capture shows live EAPOL scoring, deauth strategy, session manifest, a
 
 ![Handshake capture](images/handshake_capture.png)
 
-Hashcat jobs (dictionary/rules, mask `-a 3`, restore argv) live under Attacks **9** and Tools **17**.
+Hashcat jobs (dictionary/rules, mask `-a 3`, run and `--restore`) live under Attacks **9** and Tools **17**.
 
 ![Hashcat job manager](images/hashcat_job_manager.png)
 
@@ -335,7 +358,7 @@ Option **5** opens diagnostics, RF helpers, HTML report, probe SSIDs, and the se
 ╰─────────────────────────────────────────────────────────────── 0  Main menu ─╯
 ~~~
 
-Capture NIC vs optional second **Evil Twin AP** NIC:
+Capture NIC vs optional second **Evil Twin AP** NIC. **Show adapter info** also prints read-only `rfkill` and `iw reg get` state, so a blocked radio or unexpected regulatory domain is visible without leaving the TUI.
 
 ![Wi-Fi adapter](images/wifi_adapter.png)
 
@@ -401,9 +424,9 @@ Option **6** ranks networks, runs sequential per-target capture, and prints resu
 
 1. Choose adapter at startup (if prompted).
 2. **1** — monitor mode (or rely on **2** to auto-enable when scanning).
-3. **2** — toggle the live view. Enter alone is an invalid selection.
-4. **3** — pick target AP (playbook recommends the next module).
-5. **4** — run a specific attack or lab module.
+3. **2** — start the live scan; **Ctrl+C** stops it and returns to the menu.
+4. **3** — pick target AP (the **Next** column and playbook recommend the next module).
+5. **4** — run a specific attack or lab module. Capture modules verify monitor mode first.
 
 ### Wordlists
 
@@ -451,7 +474,7 @@ See [Using the application](#using-the-application) for current text examples.
 | `tmp/` | Temporary **`airodump-ng`** prefixes and scratch files |
 | `auto_hack_sessions/` | Timestamped automated assessment outputs and reports |
 | `logs/mitm/` | Bettercap-centric MITM session folders |
-| `tmp/hashcat_jobs.json` | Hashcat job queue used by Attacks 9, Tools 17, and Tools 21 |
+| `tmp/hashcat_jobs.json` | Hashcat job queue used by Attacks 9, Tools 17, and Tools 21. A file that cannot be parsed is left untouched and new writes are refused with an explicit error instead of replacing it. |
 
 ---
 
@@ -462,14 +485,14 @@ See [Using the application](#using-the-application) for current text examples.
 | `wifiangel.py` | Entry point → `app.main:main` |
 | `app/wifi_angel.py` | Thin orchestrator facade (menus, delegates) |
 | `app/main.py` | Environment checks and app bootstrap |
-| `app/controllers/` | Main, attack, and tools menu loops |
-| `app/services/` | Scan, capture, lab AP, MITM, tools, lifecycle |
+| `app/controllers/` | Main, attack, and tools menu loops; capture modules gate on monitor mode |
+| `app/services/` | Scan, capture, lab AP, MITM, tools, startup recovery, lifecycle |
 | `app/ui/` | Rich theme (`theme.py`) and shared widgets (`components.py`) |
 | `app/logger.py` | File logging and report hook |
 | `adapters/system_tools/` | `CommandRunner`, `WiFiAdapterManager`, speed/ping helpers |
 | `attacks/` | External command builders, output parsers, and hashcat job store |
 | `wifi/` | `airodump-ng` CSV parsing, frame helpers, capture quality, artifact indexing, telemetry, and profiling |
-| `cleanup/` | Scoped iptables helpers (`WIFIANGEL_ET_*`, `WIFIANGEL_MITM_NAT`) |
+| `cleanup/` | Scoped iptables helpers (`WIFIANGEL_ET_*`, `WIFIANGEL_MITM_NAT`), also used by startup reconciliation |
 | `config/` | Defaults, `PATH` checks, runtime dir creation |
 | `reports/` | HTML / security report generation |
 | `scripts/capture_tui_screens.py` | Regenerates README screenshots from Rich panels |
@@ -498,11 +521,56 @@ Full project suite (requires additional dependencies outside the offline profile
 python -m pytest
 ```
 
+The suite includes regression coverage for the safety guarantees above: PMKID target matching, recursive capture discovery, radio serialization, bounded tool output, corrupt job-store refusal, Evil Twin mode rollback and band-aware channels, portal bounds, and netmask-aware MITM ranges. All of it runs offline with mocked tools.
+
 Refresh README screenshots (needs Chromium + ImageMagick):
 
 ```bash
 python3 scripts/capture_tui_screens.py
 ```
+
+---
+
+## Recent hardening changes
+
+This section summarizes the behavior changes from the latest audit pass. It documents current behavior; older screenshots may still show previous wording.
+
+**Capture and cracking**
+
+- The scan's client set is replaced from each CSV snapshot, so departed stations no longer stay in deauth or targeting decisions.
+- PMKID capture runs on the target channel and only counts as success when the hash file contains the target AP.
+- `airodump-ng` and `hcxdumptool` are serialized on one radio in the handshake, hybrid and automated flows.
+- Hybrid deauth is a single bounded burst (at most 5 clients) outside the live refresh loop.
+- Hybrid cleanup keeps captures that reference the target and never deletes a usable target file.
+- The hybrid flow now performs the documented dictionary crack after a capture.
+- The dictionary attack finds captures in session subdirectories and consumes tool output through a bounded queue.
+- Automated evaluation runs on a widening interval (20 s → 60 s) with bounded output and serial deauth.
+- A corrupt hashcat job store is preserved and new writes are refused; jobs can be run and resumed from the TUI.
+
+**Radio, labs and MITM**
+
+- Evil Twin restores the previous radio mode when it exits before the AP starts, and derives `hw_mode`/channel from the target band.
+- Evil Twin reads the dnsmasq log incrementally, caches conntrack reads, and reaps a crashed daemon before restarting it.
+- Evil Twin checks every `sysctl` result and binds the captive portal before installing portal DNAT; success is reported last.
+- The lab portal bounds body size, stored hits and concurrent connections.
+- MITM derives its host range from address + netmask (bounded), and name resolution plus `ifconfig`/`arp` probes have timeouts.
+- Deauth locks the target channel and reports tool failures instead of assuming success.
+
+**Session and startup**
+
+- Startup reconciliation removes only this application's scoped firewall chains and warns about a leftover monitor interface.
+- Long-lived children from scans, capture, labs and MITM are registered with `CommandRunner` so exit can reap them.
+- `run.sh` bounds package/pip installs with `WIFIANGEL_INSTALL_TIMEOUT` (default 900 s) and cleans its temporary file on exit.
+
+**Interface**
+
+- Main menu option **2** starts the scan and **Ctrl+C** stops it; the menu no longer prompts over the live table.
+- Capture modules require monitor mode and enable it first.
+- The target table's **Next** column shows the module id.
+- The network hopper follows the adaptive channel plan and its dwell times.
+- Adapter info includes read-only `rfkill` and `iw reg get` state.
+- The 802.1X playbook points at **Attack 10 (EAP lab AP)**.
+- The optional tool warning lists only tools that are actually used.
 
 ---
 
