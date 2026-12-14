@@ -35,6 +35,9 @@ CHANNELS_5GHZ = (
     161,
     165,
 )
+# Wi-Fi 6E 20 MHz channels (5955-7115 MHz). Channel numbers overlap the other
+# bands, so a caller must state the band explicitly; see wifi.bands.
+CHANNELS_6GHZ = tuple(range(1, 234, 4))
 
 DEFAULT_WORDLIST = Path("wordlists/1mil-AD-passwords.txt")
 ROCKYOU_WORDLIST = Path("/usr/share/wordlists/rockyou.txt")

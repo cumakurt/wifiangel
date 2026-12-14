@@ -217,6 +217,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
         default_ssid = ""
         default_channel = "1"
         default_source = ""
+        target_band = None
         record = selected_network_record(app)
         if record:
             _bssid, network = record
@@ -225,6 +226,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
                 probe_stats=probe_stats_from_app(app),
             )
             default_channel = str(network["channel"])
+            target_band = network.get("band") if isinstance(network, dict) else None
             app.console.print(f"\n[bold yellow]Selected network: {network['ssid']} (Channel: {default_channel})[/]")
         else:
             default_ssid, default_source = preferred_evil_twin_ssid(
@@ -269,19 +271,27 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
             app.console.print("[bold red]Invalid SSID. Use 1-32 bytes without line breaks.[/]")
             return
 
-        fallback_channel = coerce_hostapd_channel(default_channel, fallback=1)
-        channel_input = Prompt.ask("Enter channel (1-14 or 32-177)", default=str(fallback_channel))
+        fallback_channel = coerce_hostapd_channel(default_channel, fallback=1, band=target_band)
+        channel_input = Prompt.ask(
+            "Enter channel (2.4 GHz 1-14, 5 GHz 32-177, 6 GHz 1-233 with band hint)",
+            default=str(fallback_channel),
+        )
         try:
             requested_channel = int(channel_input)
         except (TypeError, ValueError):
             requested_channel = None
-        if requested_channel is None or not valid_hostapd_channel(requested_channel):
+        # 6 GHz numbers overlap the other bands; trust the scanned band hint,
+        # otherwise treat >177 as 6 GHz and everything else as 2.4/5 GHz.
+        requested_band = target_band or ("6GHz" if requested_channel and requested_channel > 177 else None)
+        if requested_channel is None or not valid_hostapd_channel(requested_channel, requested_band):
             app.console.print(
                 f"[bold yellow]Invalid channel, using channel {fallback_channel}[/]"
             )
             channel = fallback_channel
+            ap_band = target_band
         else:
             channel = requested_channel
+            ap_band = requested_band
 
         use_wpa2 = False
         wpa_passphrase = ""
@@ -379,6 +389,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
                 channel=channel,
                 wpa_passphrase=wpa_passphrase if use_wpa2 else None,
                 isolate_clients=isolate_clients,
+                band=ap_band,
             )
         dnsmasq_conf = build_dnsmasq_conf(
             ap_iface=ap_iface,

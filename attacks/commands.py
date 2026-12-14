@@ -142,3 +142,40 @@ def aireplay_deauth(
         command.extend(["-c", client])
     command.append(interface)
     return command
+
+
+def aireplay_fake_auth(interface: str, *, bssid: str, count: int = 1) -> List[str]:
+    """Build an ``aireplay-ng`` fake authentication command."""
+    return ["aireplay-ng", "-1", str(count), "-a", bssid, interface]
+
+
+def aireplay_arp_replay(interface: str, *, bssid: str, count: int = 0) -> List[str]:
+    """Build an ``aireplay-ng`` ARP replay command.
+
+    ``count`` caps packets per second when positive. The default of zero keeps
+    aireplay-ng's own replay rate and relies on the caller's timeout.
+    """
+    command = ["aireplay-ng", "-3", "-b", bssid]
+    if count > 0:
+        command.extend(["-x", str(count)])
+    command.append(interface)
+    return command
+
+
+def aircrack_wep_ptw(
+    capture_file: PathLike,
+    *,
+    bssid: Optional[str] = None,
+    essid: Optional[str] = None,
+    key_length: Optional[int] = None,
+) -> List[str]:
+    """Build an ``aircrack-ng`` PTW WEP crack command."""
+    command = ["aircrack-ng", "-z"]
+    if bssid:
+        command.extend(["-b", bssid])
+    if essid:
+        command.extend(["-e", essid])
+    if key_length:
+        command.extend(["-n", str(key_length)])
+    command.append(str(capture_file))
+    return command

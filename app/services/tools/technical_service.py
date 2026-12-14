@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import time
@@ -34,6 +35,7 @@ from wifi.channel_hopper import build_adaptive_channel_plan
 from wifi.client_profiler import build_client_profiles
 from wifi.frame_intelligence import analyze_pcap_frames, summarize_network_security
 from wifi.telemetry import PacketRateCounter
+from wifi.wps_pin import parse_reaver_lockout, parse_reaver_progress, wps_pins_from_bssid
 
 
 def run_technical_intelligence_menu(app) -> None:
@@ -58,6 +60,7 @@ def run_technical_intelligence_menu(app) -> None:
                 ("13", "Capture health checker"),
                 ("14", "WPS risk analyzer"),
                 ("15", "Channel Hopper Optimizer"),
+                ("16", "WPS PIN and lockout checker"),
                 ("0", "Back"),
             ],
         )
@@ -78,6 +81,7 @@ def run_technical_intelligence_menu(app) -> None:
             "13": run_capture_health_checker,
             "14": run_wps_risk_analyzer,
             "15": run_channel_hopper_optimizer,
+            "16": run_wps_pin_tool,
         }
         if choice == "0":
             return
@@ -449,6 +453,62 @@ def run_wps_risk_analyzer(app) -> None:
     app.console.print(table)
 
 
+def run_wps_pin_tool(app) -> None:
+    """Derive default WPS PIN candidates and summarize a reaver log."""
+    bssid = str(getattr(app, "selected_network", "") or "").strip()
+    if not bssid:
+        bssid = Prompt.ask("Target BSSID", default="").strip()
+    if not bssid:
+        app.console.print("[bold red]A target BSSID is required.[/]")
+        return
+    try:
+        candidates = wps_pins_from_bssid(bssid)
+    except ValueError as exc:
+        app.console.print(f"[bold red]Invalid BSSID: {escape_markup(str(exc))}[/]")
+        return
+
+    table = Table(title="[bold blue]WPS PIN Candidates[/]", box=box.MINIMAL, border_style=BORDER_STYLE)
+    table.add_column("Rank", style="cyan", justify="right")
+    table.add_column("BSSID", style="magenta")
+    table.add_column("Candidate PIN", style="green")
+    table.add_column("Valid checksum", style="yellow", justify="center")
+    for idx, pin in enumerate(candidates, 1):
+        table.add_row(str(idx), escape_markup(bssid), pin, "yes")
+    app.console.print(table)
+    app.console.print(
+        "[meta]Well-known default-PIN algorithms for authorized lab use only. "
+        "Hardware may use a device-specific or random PIN.[/]"
+    )
+
+    log_input = Prompt.ask("Reaver log/output path (optional)", default="").strip()
+    if not log_input:
+        return
+    log_path = Path(log_input).expanduser()
+    if not log_path.is_file():
+        app.console.print(f"[warning]Reaver log not found: {escape_markup(str(log_path))}[/]")
+        return
+    try:
+        text = _read_text_tail(log_path)
+    except OSError as exc:
+        app.console.print(f"[bold red]Could not read reaver log: {escape_markup(str(exc))}[/]")
+        return
+
+    lockout = parse_reaver_lockout(text)
+    progress = parse_reaver_progress(text)
+    state = Table(title="[bold blue]Reaver Lockout / Progress[/]", box=box.MINIMAL, border_style=BORDER_STYLE)
+    state.add_column("Field", style="cyan", no_wrap=True)
+    state.add_column("Value", style="white")
+    state.add_row("Locked / rate limited", "yes" if lockout["locked"] else "no")
+    wait_seconds = lockout["wait_seconds"]
+    state.add_row("Wait seconds", "-" if wait_seconds is None else str(wait_seconds))
+    state.add_row("Message", escape_markup(lockout["message"]) or "-")
+    state.add_row("Current PIN", progress["pin"] or "-")
+    state.add_row("PSK", "recovered (value not printed)" if progress["psk"] else "-")
+    percent = progress["percent"]
+    state.add_row("Progress", "-" if percent is None else f"{percent:.2f}%")
+    app.console.print(state)
+
+
 def run_channel_hopper_optimizer(app) -> None:
     if not app.networks:
         app.console.print("[bold red]No networks found. Please scan first.[/]")
@@ -546,6 +606,16 @@ def _valid_hashcat_mask(mask: str) -> bool:
     if not mask or len(mask) > 256:
         return False
     return bool(__import__("re").fullmatch(r"[A-Za-z0-9?._\-\[\]]+", mask))
+
+
+def _read_text_tail(path: Path, *, limit: int = 262_144) -> str:
+    """Read at most ``limit`` trailing bytes so huge logs stay bounded."""
+    with path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        handle.seek(max(0, size - limit))
+        data = handle.read()
+    return data.decode("utf-8", errors="replace")
 
 
 def _prompt_existing_file(label: str, *, default: str) -> Path | None:

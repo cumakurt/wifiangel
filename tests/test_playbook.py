@@ -6,6 +6,8 @@ from wifi.playbook import (
     MODULE_EVIL_TWIN,
     MODULE_HANDSHAKE,
     MODULE_PMKID,
+    MODULE_SAE,
+    MODULE_WEP,
     MODULE_WPS,
     recommend_assessment,
 )
@@ -33,7 +35,7 @@ class PlaybookTests(unittest.TestCase):
         playbook = recommend_assessment(
             {"ssid": "Lab", "cipher": "WPA3/CCMP/SAE", "clients": {"11:22:33:44:55:66"}, "wps": False}
         )
-        self.assertEqual(playbook.module_id, MODULE_HANDSHAKE)
+        self.assertEqual(playbook.module_id, MODULE_SAE)
         self.assertEqual(playbook.capture_mode, "passive")
         self.assertTrue(playbook.skip_deauth)
         self.assertFalse(playbook.skip_psk_capture)

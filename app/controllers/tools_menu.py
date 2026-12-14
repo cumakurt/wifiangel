@@ -41,6 +41,7 @@ GROUPS = (
             ("17", "Technical intelligence", "technical_intelligence"),
             ("18", "Network hopper", "network_hopper"),
             ("20", "Probe SSIDs", "probe_ssid_table"),
+            ("22", "Rogue AP detector", "rogue_ap_detector"),
         ),
     ),
     (

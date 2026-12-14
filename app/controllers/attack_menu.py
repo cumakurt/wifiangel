@@ -10,9 +10,9 @@ from app.services.tools.technical_service import run_hashcat_job_manager
 from wifi.playbook import recommend_assessment
 
 # Attack options that require the capture radio to stay in monitor mode.
-# Dictionary cracking (4) reads files; Evil Twin (7) and MITM (8) manage the
-# adapter themselves, so they are intentionally not listed.
-_MONITOR_REQUIRED = {"1", "2", "3", "5", "6"}
+# Dictionary cracking (4) reads files; Evil Twin (7), MITM (8) and the SAE lab
+# (13) manage the adapter themselves, so they are intentionally not listed.
+_MONITOR_REQUIRED = {"1", "2", "3", "5", "6", "11"}
 
 
 def _ensure_monitor_mode(app, choice: str) -> bool:
@@ -31,6 +31,33 @@ def _ensure_monitor_mode(app, choice: str) -> bool:
         app.console.print("[error]Could not enable monitor mode; module not started.[/]")
         return False
     return True
+
+
+def _sae_menu(app) -> None:
+    """Choose between passive SAE capture and the local downgrade lab."""
+    from app.services.attacks.sae_flow import run_sae_attack, run_sae_downgrade_lab
+
+    while True:
+        render_menu_panel(
+            app.console,
+            heading="WPA3/SAE lab",
+            items=[
+                ("1", "Passive SAE/PMKID capture"),
+                ("2", "Transition downgrade lab (local AP)"),
+                ("0", "Back"),
+            ],
+        )
+        choice = Prompt.ask("[heading]Option[/]")
+        if choice == "0":
+            return
+        if choice == "1":
+            if _ensure_monitor_mode(app, "13"):
+                run_sae_attack(app)
+            return
+        if choice == "2":
+            run_sae_downgrade_lab(app)
+            return
+        app.console.print("[warning]Choose a listed number.[/]")
 
 
 def run_attack_menu(app) -> None:
@@ -58,6 +85,9 @@ def run_attack_menu(app) -> None:
                 ("8", "Man-in-the-middle toolkit"),
                 ("9", "Hashcat job manager"),
                 ("10", "EAP lab AP (hostapd)"),
+                ("11", "WEP PTW / ARP replay"),
+                ("12", "EAP/MSCHAPv2 lab capture + crack"),
+                ("13", "WPA3/SAE capture + downgrade lab"),
                 ("0", "Back to main menu"),
             ],
         )
@@ -74,6 +104,9 @@ def run_attack_menu(app) -> None:
             "8": app.mitm_attack,
             "9": lambda: run_hashcat_job_manager(app),
             "10": app.eap_lab_ap,
+            "11": app.wep_attack,
+            "12": app.eap_mschapv2_attack,
+            "13": lambda: _sae_menu(app),
         }
         if choice == "0":
             app.current_menu = "main"

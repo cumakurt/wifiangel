@@ -10,6 +10,7 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 
 from app.ui import BORDER_STYLE, render_menu_panel
+from wifi.bands import BAND_6GHZ, parse_iw_phy_bands
 
 
 def run_change_adapter_mode(app) -> None:
@@ -52,7 +53,7 @@ def run_change_channel(app) -> None:
 
 
 def _radio_state_report(app) -> str:
-    """Read-only radio state: rfkill block list and regulatory domain."""
+    """Read-only radio state: rfkill, regulatory domain and supported bands."""
     sections: list[str] = []
     for command, title in (
         (["rfkill", "list"], "rfkill"),
@@ -65,6 +66,15 @@ def _radio_state_report(app) -> str:
             continue
         if getattr(result, "ok", False) and (result.stdout or "").strip():
             sections.append(f"[meta]{title}[/]\n{result.stdout.strip()}")
+    try:
+        phy = app.command_runner.check_output(["iw", "phy"], stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        app.logger.debug("Band probe failed: %s", exc)
+    else:
+        bands = parse_iw_phy_bands(phy or "")
+        label = ", ".join(bands) if bands else "not reported"
+        six = "yes" if BAND_6GHZ in bands else "no"
+        sections.append(f"[meta]Supported bands[/]  {label}\n[meta]6 GHz (Wi-Fi 6E)[/]  {six}")
     return "\n\n".join(sections)
 
 

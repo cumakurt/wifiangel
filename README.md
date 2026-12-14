@@ -67,7 +67,7 @@ Both the interactive dashboard and the plain listing return 1 for incomplete lis
 - [Runtime files and reports](#runtime-files-and-reports)
 - [Repository layout](#repository-layout)
 - [Development](#development)
-- [Recent hardening changes](#recent-hardening-changes)
+- [Recent changes](#recent-changes)
 - [License and disclaimer](#license-and-disclaimer)
 
 ---
@@ -99,6 +99,9 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | **8** | **Man-in-the-Middle toolkit** | Requires **`bettercap`**: interface + gateway selection, **parallel ping sweep** for live hosts (Ctrl+C cancels), ARP spoof + sniff caplet, Rich **Live** dashboard. The host range comes from the interface **address and netmask** (with a bounded maximum), and name resolution plus `ifconfig`/`arp` probes run with timeouts so a stuck lookup cannot freeze the dashboard. NAT uses a scoped `WIFIANGEL_MITM_NAT` chain and never flushes the host firewall. Session logs under `logs/mitm/<timestamp>/`. |
 | **9** | **Hashcat job manager** | Queue dictionary, **rules** (`-r`), or **mask** (`-a 3`) jobs against `.22000` hashes; list status, show argv, **run a queued job** (Ctrl+C pauses it) and **resume with `--restore`**. Recovered passphrases are read from the potfile via `hashcat --show` and filtered to this job's target AP. Jobs are stored with a file lock and atomic replace; a corrupt store is refused rather than overwritten. Same store as Tools → Technical intelligence. |
 | **10** | **EAP lab AP** | Local **WPA-EAP** access point via **`hostapd` `eap_server`** (PEAP/TTLS, operator-chosen lab identity). Self-signed cert; **not** an external RADIUS relay. Same dual-radio / DHCP / optional portal path as the PSK Evil Twin lab. |
+| **11** | **WEP PTW / ARP replay** | Legacy WEP path: fake authentication, bounded ARP replay window while `airodump-ng` collects IVs, then **`aircrack-ng -z`** (PTW). Runs on the target channel and only reports a key when the recovered key is a valid 5/13-character ASCII or 10/26-character hex value; otherwise the capture is kept for a manual retry. |
+| **12** | **EAP/MSCHAPv2 lab capture + crack** | Reads a capture from the local EAP lab AP (Attack 10), extracts the **PEAP/MSCHAPv2** peer challenge and NT response plus the EAP identity, writes a private evidence file (`handshake/eap/`, mode 0600) and a manifest, then runs an **offline** dictionary attack with `asleap` or John the Ripper. It never joins, spoofs or relays to a real 802.1X network. |
+| **13** | **WPA3/SAE capture + downgrade lab** | Submenu: **passive SAE/PMKID capture** with `hcxdumptool` on the target channel (target AP verified in the converted `.22000` before success is reported), or a **transition downgrade lab** that starts a local PSK-only `hostapd` AP with the target SSID/channel, prints the lab-only scope, asks for confirmation, and removes its temporary config afterwards. |
 
 ### Tools menu
 
@@ -114,11 +117,12 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | **8** | **Hidden SSID discovery** | Workflows to infer or surface hidden SSIDs where frames allow. |
 | **9** | **Bluetooth and IoT scan** | **`bleak`**-based BLE discovery; lists nearby BLE devices when available. |
 | **10** | **Internet speed** | After confirmation, measures 100 MB down and 0.5 MB of synthetic data up using Cloudflare and tests latency to 8.8.8.8. Uses the default route and includes connection setup. Incomplete transfers show as unavailable. |
-| **17** | **Technical intelligence** | Submenu: capture quality, 802.11 frame intel, artifact index, hashcat jobs, PMF/WPA3 table, client/interface profilers, telemetry, and the former Tools 11–16 analyzers. |
+| **17** | **Technical intelligence** | Submenu: capture quality, 802.11 frame intel, artifact index, hashcat jobs, PMF/WPA3 table, client/interface profilers, telemetry, the former Tools 11–15 analyzers, and **16 WPS PIN and lockout checker** (MAC-derived default PIN candidates plus `reaver` lockout/progress parsing). |
 | **18** | **Network hopper** | Follow the adaptive channel plan: channels are ordered by observed value and each one is held for its planned dwell time instead of a fixed interval. |
 | **19** | **Generate HTML session report** | Preview counts and select masked (default), private or cancel. Private reports can contain names and recent log entries. |
 | **20** | **Probe SSIDs (client PNL)** | Rank SSIDs from airodump-ng **Probed ESSIDs**, including unassociated stations. The top usable name is the Evil Twin default when no broadcast target SSID is selected. |
 | **21** | **Session browser** | Browse `handshake/`, `auto_hack_sessions/`, `logs/mitm/`, and hashcat jobs. Re-validate artifacts, queue a dictionary hashcat job, or attach rows to the Tools 19 HTML report. |
+| **22** | **Rogue AP detector** | Defensive analysis over the scan snapshot (plus a bounded live sniff when the radio is monitoring): duplicate SSID from several BSSIDs, an **open clone** of a secured SSID, locally administered (spoofed) AP MACs, probed SSIDs advertised by many BSSIDs, WPS on open networks, and deauth floods. Findings are severity-ranked and logged. |
 
 ### Automated assessment workflow
 
@@ -142,6 +146,16 @@ Automated **lab-style** pipeline. Legal-use confirmation is requested once at st
 - The lab captive portal bounds the request body, the stored hit list and concurrent connections, and rejects oversized bodies with `413`.
 - Closing an idle menu does not reset the adapter or restart NetworkManager. The shutdown routine retries a failed child process or adapter recovery once for transient errors. Long-lived children started by scans, capture, labs and MITM are registered with `CommandRunner`, so exit attempts to reap all of them. A persistent failure gives a nonzero exit status.
 
+### Bands, 6 GHz and the defender view
+
+| Area | What it does |
+|------|----------------|
+| **Band model** | `wifi/bands.py` maps channel numbers to 2.4, 5 and **6 GHz** bands. Channel numbers overlap between bands, so an explicit band hint wins; above 177 the band is unambiguous, and 1-14 only means 2.4 GHz without a hint. |
+| **6 GHz lab AP** | `hostapd` configs derive `hw_mode` from the band and, for 6 GHz, emit `band=6g`, `ieee80211ax=1` and `he_oper_chwidth=0` instead of HT parameters. The Evil Twin and SAE downgrade labs accept 6 GHz channels when the target record carries a 6 GHz band hint. |
+| **Radio capability** | The adapter info view reports the bands found in `iw phy`, including whether the radio supports 6 GHz. 6 GHz **scanning** still depends on an `airodump-ng` build with 6 GHz support; the scan band stays `abg`, so a 6 GHz-only AP is not discovered yet. |
+| **Adaptive plan** | 6 GHz channels appear in the channel plan only when a record has a 6 GHz band hint and 6 GHz is requested, so a low-numbered 2.4 GHz channel is never mistaken for a 6 GHz one. |
+| **Defender view** | Every assessment playbook now shows what the activity looks like to a defender, how to detect it (WIDS/IDS rule idea) and how to remove the exposure. The mapping lives in `app/defense.py`, is static and contains no target data, and it is covered by a test that keeps its module ids in sync with the playbook. |
+
 ### Safety and correctness guarantees
 
 These behaviors are covered by regression tests and hold even when a tool misbehaves:
@@ -157,6 +171,11 @@ These behaviors are covered by regression tests and hold even when a tool misbeh
 | Queue safety | A hashcat job store that cannot be parsed is left on disk and writes are refused. |
 | UI responsiveness | Long tool output is drained on a bounded reader thread, every probe has a timeout, and long-lived children are registered for session cleanup. |
 | Input bounds | Portal bodies, stored hits and concurrent connections, MITM host ranges, and log reads are all bounded. |
+| WEP result | A WEP key is only reported when it validates as 5/13 ASCII or 10/26 hex; the capture is kept otherwise. |
+| SAE result | The passive SAE/PMKID capture only reports success when the converted hash contains the target AP. |
+| EAP scope | MSCHAPv2 extraction only reads a local lab capture, writes evidence with mode 0600, and never contacts a real 802.1X network. |
+| Read-only defense | The rogue AP detector and the WPS PIN checker never change adapter state or transmit frames; the detector sniffs for a bounded window only. |
+| Band ambiguity | A band is never inferred from an ambiguous low channel number when a hint exists, and 6 GHz is opt-in in the channel plan. |
 
 ---
 
@@ -189,7 +208,7 @@ Installed packages: `rich`, `scapy`, `netifaces`, `bleak`, `zeroconf`.
 | WPS | `reaver` |
 | MITM | `bettercap` |
 | Radio diagnostics | `rfkill`, `iw` (used read-only by the adapter info view) |
-| Optional helpers | `curl`, `macchanger`, `net-tools` (`ifconfig`); `pyrit` and `cowpatty` for extra handshake verification |
+| Optional helpers | `curl`, `macchanger`, `net-tools` (`ifconfig`); `pyrit` and `cowpatty` for extra handshake verification; `asleap` or John the Ripper for the EAP lab crack |
 
 Example:
 
@@ -355,10 +374,11 @@ Option **5** opens diagnostics, RF helpers, HTML report, probe SSIDs, and the se
 │ 17  Technical intelligence            21  Session browser                    │
 │ 18  Network hopper                                                           │
 │ 20  Probe SSIDs                                                              │
+│ 22  Rogue AP detector                                                        │
 ╰─────────────────────────────────────────────────────────────── 0  Main menu ─╯
 ~~~
 
-Capture NIC vs optional second **Evil Twin AP** NIC. **Show adapter info** also prints read-only `rfkill` and `iw reg get` state, so a blocked radio or unexpected regulatory domain is visible without leaving the TUI.
+Capture NIC vs optional second **Evil Twin AP** NIC. **Show adapter info** also prints read-only `rfkill` and `iw reg get` state plus the bands reported by `iw phy`, so a blocked radio, an unexpected regulatory domain or a missing **6 GHz** capability is visible without leaving the TUI.
 
 ![Wi-Fi adapter](images/wifi_adapter.png)
 
@@ -470,6 +490,8 @@ See [Using the application](#using-the-application) for current text examples.
 |------|---------|
 | `logs/` | Per-run log trees (`main.log`, `attacks.log`, …) |
 | `handshake/` | Handshake `.cap` / related capture material |
+| `handshake/wep/` | WEP PTW captures, kept for a manual retry when no key was recovered |
+| `handshake/eap/` | Owner-only EAP lab MSCHAPv2 evidence (`mschapv2_*.txt` plus a JSON manifest) |
 | `handshake/<ssid>_<bssid>_<timestamp>/capture_manifest.json` | Advanced handshake session manifest with quality history, deauth strategy, targeted clients, artifacts, and optional hashcat job metadata |
 | `tmp/` | Temporary **`airodump-ng`** prefixes and scratch files |
 | `auto_hack_sessions/` | Timestamped automated assessment outputs and reports |
@@ -486,12 +508,13 @@ See [Using the application](#using-the-application) for current text examples.
 | `app/wifi_angel.py` | Thin orchestrator facade (menus, delegates) |
 | `app/main.py` | Environment checks and app bootstrap |
 | `app/controllers/` | Main, attack, and tools menu loops; capture modules gate on monitor mode |
-| `app/services/` | Scan, capture, lab AP, MITM, tools, startup recovery, lifecycle |
+| `app/services/` | Scan, capture (handshake, PMKID, hybrid, WEP, SAE, EAP lab), lab AP, MITM, tools, startup recovery, lifecycle |
 | `app/ui/` | Rich theme (`theme.py`) and shared widgets (`components.py`) |
 | `app/logger.py` | File logging and report hook |
+| `app/defense.py` | Static defender guidance for each playbook module (offline safe) |
 | `adapters/system_tools/` | `CommandRunner`, `WiFiAdapterManager`, speed/ping helpers |
 | `attacks/` | External command builders, output parsers, and hashcat job store |
-| `wifi/` | `airodump-ng` CSV parsing, frame helpers, capture quality, artifact indexing, telemetry, and profiling |
+| `wifi/` | `airodump-ng` CSV parsing, band model, frame helpers, capture quality, artifact indexing, telemetry, rogue AP rules, WPS PIN helpers and profiling |
 | `cleanup/` | Scoped iptables helpers (`WIFIANGEL_ET_*`, `WIFIANGEL_MITM_NAT`), also used by startup reconciliation |
 | `config/` | Defaults, `PATH` checks, runtime dir creation |
 | `reports/` | HTML / security report generation |
@@ -531,9 +554,21 @@ python3 scripts/capture_tui_screens.py
 
 ---
 
-## Recent hardening changes
+## Recent changes
 
-This section summarizes the behavior changes from the latest audit pass. It documents current behavior; older screenshots may still show previous wording.
+This section summarizes recent behavior changes. It documents current behavior; older screenshots may still show previous wording.
+
+### New modules
+
+- **Attack 11 — WEP PTW / ARP replay**: fake auth, one bounded replay window, then `aircrack-ng -z`; the playbook now routes WEP targets here instead of only recording a finding.
+- **Attack 12 — EAP/MSCHAPv2 lab capture + crack**: offline extraction and cracking of the local EAP lab's exchange, with private evidence files.
+- **Attack 13 — WPA3/SAE capture + downgrade lab**: passive SAE capture submenu plus a local PSK-only downgrade demonstration; the playbook routes SAE-only targets here and keeps transition-mode targets on the handshake module.
+- **Tools 22 — Rogue AP detector**: defensive, read-only analysis with severity-ranked findings.
+- **Tools 17 → 16 — WPS PIN and lockout checker**: default-PIN candidates plus `reaver` lockout/progress parsing.
+- **6 GHz / Wi-Fi 6E**: band model, 6 GHz `hostapd` AP configuration, `iw phy` band reporting and opt-in 6 GHz channel-plan entries.
+- **Defender view**: every playbook now shows the detection and hardening guidance for the recommended module.
+
+### Hardening changes
 
 **Capture and cracking**
 

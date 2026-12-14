@@ -13,6 +13,7 @@ from rich.table import Table
 from rich.text import Text
 
 from app.privacy import log_line
+from app.defense import defense_for_module
 from .theme import BORDER_STYLE
 
 if TYPE_CHECKING:
@@ -131,6 +132,8 @@ def render_playbook_panel(console: Console, playbook: AssessmentPlaybook) -> Non
     table.add_row("Capture", playbook.capture_mode)
     table.add_row("Next module", playbook.menu_label)
     table.add_row("Reason", playbook.reason)
+    guide = defense_for_module(playbook.module_id)
+    table.add_row("Defender view", f"{guide.log_signature} Detect: {guide.detection} Harden: {guide.hardening}")
     if playbook.skip_deauth:
         table.add_row("Deauth", "skipped (PMF/SAE/enterprise/open, or no associated stations)")
     if playbook.findings:

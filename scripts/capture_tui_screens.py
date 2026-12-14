@@ -223,6 +223,9 @@ def paint_attack(console: Console) -> None:
             ("8", "Man-in-the-middle toolkit"),
             ("9", "Hashcat job manager"),
             ("10", "EAP lab AP (hostapd)"),
+            ("11", "WEP PTW / ARP replay"),
+            ("12", "EAP/MSCHAPv2 lab capture + crack"),
+            ("13", "WPA3/SAE capture + downgrade lab"),
             ("0", "Back to main menu"),
         ],
     )
@@ -283,6 +286,7 @@ def paint_technical(console: Console) -> None:
             ("13", "Capture health checker"),
             ("14", "WPS risk analyzer"),
             ("15", "Channel Hopper Optimizer"),
+            ("16", "WPS PIN and lockout checker"),
             ("0", "Back"),
         ],
     )
@@ -298,6 +302,8 @@ def paint_hashcat_menu(console: Console) -> None:
             ("3", "List jobs"),
             ("4", "Show command and restore argv"),
             ("5", "Update job status"),
+            ("6", "Run queued job"),
+            ("7", "Resume job from session (--restore)"),
             ("0", "Back"),
         ],
     )

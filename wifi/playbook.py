@@ -13,6 +13,8 @@ MODULE_WPS = "wps"
 MODULE_EVIL_TWIN = "evil_twin"
 MODULE_ENTERPRISE = "enterprise_observe"
 MODULE_OBSERVE = "observe"
+MODULE_WEP = "wep_ptw"
+MODULE_SAE = "sae_capture"
 
 _MENU_LABELS = {
     MODULE_HANDSHAKE: "Attack 1: Handshake capture",
@@ -21,6 +23,8 @@ _MENU_LABELS = {
     MODULE_EVIL_TWIN: "Attack 7: Evil Twin lab",
     MODULE_ENTERPRISE: "Attack 10: EAP lab AP (802.1X)",
     MODULE_OBSERVE: "Tools 7: Security audit",
+    MODULE_WEP: "Attack 11: WEP PTW / ARP replay",
+    MODULE_SAE: "Attack 13: WPA3/SAE capture lab",
 }
 
 
@@ -74,12 +78,15 @@ def recommend_assessment(network: Optional[dict[str, Any]]) -> AssessmentPlayboo
         )
     if summary.get("wep"):
         return _playbook(
-            MODULE_OBSERVE,
+            MODULE_WEP,
             summary,
-            capture_mode="n/a",
-            reason="Legacy WEP; record it as a finding. WPA handshake/dictionary paths do not apply.",
+            capture_mode="active",
+            reason=(
+                "Legacy WEP; the PTW attack with ARP replay applies. "
+                "WPA handshake/dictionary paths do not apply."
+            ),
             findings=tuple(findings),
-            skip_deauth=True,
+            skip_deauth=False,
             skip_psk_capture=True,
         )
     if summary.get("enterprise"):
@@ -106,9 +113,22 @@ def recommend_assessment(network: Optional[dict[str, Any]]) -> AssessmentPlayboo
             skip_psk_capture=False,
         )
     if summary.get("passive_capture"):
+        if summary.get("wpa3") and clients:
+            return _playbook(
+                MODULE_SAE,
+                summary,
+                capture_mode="passive",
+                reason=(
+                    "WPA3/SAE; capture SAE/PMKID material passively. "
+                    "Active deauthentication cannot force a usable SAE exchange."
+                ),
+                findings=tuple(findings),
+                skip_deauth=True,
+                skip_psk_capture=False,
+            )
         module_id = MODULE_PMKID if clients == 0 else MODULE_HANDSHAKE
         reason = (
-            "WPA3/SAE or PMF; capture is passive (no aireplay). "
+            "PMF required; capture is passive (no aireplay). "
             + ("No stations seen; PMKID is the better first try." if clients == 0 else "Keep the radio on-channel and wait for a natural reconnect or PMKID.")
         )
         return _playbook(

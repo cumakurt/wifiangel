@@ -29,6 +29,9 @@ from app.services.attacks.attack_flows import (
     run_pmkid_attack as svc_run_pmkid_attack,
     run_wps_attack as svc_run_wps_attack,
 )
+from app.services.attacks.eap_flow import run_eap_mschapv2_attack as svc_run_eap_mschapv2_attack
+from app.services.attacks.sae_flow import run_sae_attack as svc_run_sae_attack
+from app.services.attacks.wep_flow import run_wep_attack as svc_run_wep_attack
 from app.services.attacks.auto_hack_flow import run_auto_hack_single_network as svc_run_auto_hack_single_network
 from app.services.attacks.auto_hack_orchestrator import (
     generate_html_report as svc_generate_html_report,
@@ -101,6 +104,7 @@ from app.services.tools.analysis_service import (
     run_signal_analyzer as svc_run_signal_analyzer,
 )
 from app.services.tools.hidden_ssid_service import run_hidden_ssid_discovery as svc_run_hidden_ssid_discovery
+from app.services.tools.rogue_ap_service import run_rogue_ap_detector as svc_run_rogue_ap_detector
 from app.services.tools.speed_test_service import run_speed_test as svc_run_speed_test
 from app.services.tools.session_browser import run_session_browser as svc_run_session_browser
 from app.services.tools.technical_service import run_technical_intelligence_menu as svc_run_technical_intelligence_menu
@@ -267,6 +271,18 @@ class WiFiAngel(RuntimeState):
         """Performs WPS attack using Pixie Dust and brute force methods"""
         svc_run_wps_attack(self)
 
+    def wep_attack(self):
+        """Performs WEP PTW capture and crack"""
+        svc_run_wep_attack(self)
+
+    def eap_mschapv2_attack(self):
+        """Reads a lab EAP capture and cracks MSCHAPv2 offline"""
+        svc_run_eap_mschapv2_attack(self)
+
+    def sae_attack(self):
+        """Performs WPA3/SAE capture and downgrade lab"""
+        svc_run_sae_attack(self)
+
     def _ensure_wireless_iface_exists(self, preferred: str) -> str:
         return svc_ensure_wireless_iface_exists(self, preferred)
 
@@ -321,6 +337,10 @@ class WiFiAngel(RuntimeState):
 
     def hidden_ssid_discovery(self):
         return svc_run_hidden_ssid_discovery(self)
+
+    def rogue_ap_detector(self):
+        """Detects duplicate/open/randomized APs and live deauth floods"""
+        return svc_run_rogue_ap_detector(self)
 
     def bluetooth_iot_scanner(self):
         svc_run_bluetooth_iot_scanner(self)
