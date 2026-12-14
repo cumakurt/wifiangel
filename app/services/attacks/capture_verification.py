@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 
-from attacks.commands import aircrack_check, hcxpcapngtool_info
+from attacks.commands import aircrack_check
 from attacks.parsers import has_aircrack_handshake
+
+# hcxdumptool/hcxpcapngtool line format:
+# WPA*01*<pmkid>*<mac_ap>*<mac_sta>*<essid_hex>***
+_PMKID_RECORD_RE = re.compile(r"^WPA\*01\*[0-9a-fA-F]+\*([0-9a-fA-F]{12})\*", re.MULTILINE)
+_NUMBERED_HANDSHAKE_RE = re.compile(r"(?<!\d)([1-9]\d*)\s+handshake", re.IGNORECASE)
+
+
+def normalize_mac(value: str) -> str:
+    """Lowercase hex-only MAC form used by hash/record files."""
+    return re.sub(r"[^0-9a-fA-F]", "", value or "").lower()
+
+
+def pmkid_ap_macs(content: str) -> set[str]:
+    """Access point MACs of the PMKID records (WPA*01) in a 22000 file."""
+    return {match.group(1).lower() for match in _PMKID_RECORD_RE.finditer(content)}
+
+
+def pmkid_matches_target(content: str, bssid: str) -> bool:
+    """True only when a PMKID record belongs to the requested access point."""
+    target = normalize_mac(bssid)
+    return bool(target) and target in pmkid_ap_macs(content)
 
 
 def stream_output_to_file(process, file) -> None:
@@ -45,7 +67,7 @@ def verify_handshake(cap_file, bssid, logger, ssid=None) -> bool:
         try:
             pyrit_cmd = ["pyrit", "-r", str(cap_file), "analyze"]
             pyrit_result = subprocess.run(pyrit_cmd, capture_output=True, text=True, timeout=30)
-            if "handshake(s)" in pyrit_result.stdout:
+            if _NUMBERED_HANDSHAKE_RE.search(pyrit_result.stdout or ""):
                 pyrit_verification = True
                 logger.info("Pyrit verified handshake")
         except Exception:
@@ -80,7 +102,7 @@ def verify_handshake(cap_file, bssid, logger, ssid=None) -> bool:
 
 
 def verify_pmkid(pmkid_file, bssid, logger) -> bool:
-    """Verify if PMKID output seems valid for target BSSID."""
+    """Verify a PMKID record exists for the target access point only."""
     try:
         logger.info(f"Verifying PMKID in {pmkid_file}")
 
@@ -91,41 +113,22 @@ def verify_pmkid(pmkid_file, bssid, logger) -> bool:
 
         with open(pmkid_path, "r", errors="ignore") as f:
             content = f.read()
-            bssid_parts = bssid.split(":")
-            if len(bssid_parts) == 6:
-                bssid_no_colons = "".join(bssid_parts)
-                bssid_formats = [
-                    bssid.lower(),
-                    bssid.upper(),
-                    bssid_no_colons.lower(),
-                    bssid_no_colons.upper(),
-                ]
-                for bssid_format in bssid_formats:
-                    if bssid_format in content:
-                        logger.info(f"PMKID verification successful - found BSSID {bssid_format}")
-                        return True
 
-        try:
-            hashcat_cmd = ["hashcat", "--show", "-m", "22000", str(pmkid_file)]
-            hashcat_result = subprocess.run(hashcat_cmd, capture_output=True, text=True, timeout=30)
-            if bssid.replace(":", "").lower() in hashcat_result.stdout.lower():
-                logger.info("Hashcat verified PMKID")
-                return True
-        except Exception:
-            pass
+        if pmkid_matches_target(content, bssid):
+            logger.info("PMKID verification successful - target AP record present")
+            return True
 
-        try:
-            hcx_cmd = hcxpcapngtool_info(str(pmkid_file).replace(".22000", ".pcapng"))
-            hcx_result = subprocess.run(hcx_cmd, capture_output=True, text=True, timeout=30)
-            if bssid.lower() in hcx_result.stdout.lower():
-                logger.info("hcxpcapngtool verified PMKID")
-                return True
-        except Exception:
-            pass
-
-        logger.warning("PMKID verification failed - BSSID not found in file")
+        captured = pmkid_ap_macs(content)
+        if captured:
+            logger.warning(
+                "PMKID file contains records for other access points only (expected %s)",
+                normalize_mac(bssid),
+            )
+        else:
+            logger.warning("PMKID verification failed - no PMKID record in file")
         return False
     except Exception as exc:
         logger.error(f"Error verifying PMKID: {str(exc)}")
         return False
+
 

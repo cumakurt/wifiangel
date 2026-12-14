@@ -12,45 +12,67 @@ from rich.table import Table
 
 from app.ui import BORDER_STYLE, render_playbook_panel
 from app.services.runtime_helpers import snapshot_networks
+from wifi.channel_hopper import build_adaptive_channel_plan
 from wifi.playbook import recommend_assessment
 
 
+def _target_channels(app) -> list[tuple[int, int]]:
+    """Return (channel, dwell_ms) pairs; fall back to observed networks."""
+    plan = build_adaptive_channel_plan(dict(snapshot_networks(app)))
+    channels: list[tuple[int, int]] = []
+    seen: set[int] = set()
+    for entry in plan:
+        if entry.channel in seen or entry.dwell_ms <= 0:
+            continue
+        seen.add(entry.channel)
+        channels.append((entry.channel, entry.dwell_ms))
+    if channels:
+        return channels
+    for network in snapshot_networks(app):
+        channel = int(network[1].get("channel") or 0)
+        if channel > 0 and channel not in seen:
+            seen.add(channel)
+            channels.append((channel, 1000))
+    return channels
+
+
 def run_network_hopper(app) -> None:
-    """Automatically hops between networks to gather intelligence."""
+    """Dwell on channels from the adaptive plan instead of a fixed 2 s hop."""
     if not app.networks:
         app.console.print("[bold red]No networks found. Please scan first![/]")
         return
 
     hopping = True
     current_index = 0
-    networks_list = list(app.networks.items())
+    channels = _target_channels(app)
+    if not channels:
+        app.console.print("[bold red]No channel plan available. Scan the network again first![/]")
+        return
 
     def create_hopper_table():
         table = Table(show_header=True, header_style="bold magenta", box=box.MINIMAL, border_style=BORDER_STYLE)
-        table.add_column("Current Network", style="cyan", width=30)
-        table.add_column("Channel", style="green", justify="center")
-        table.add_column("Clients", style="yellow", justify="center")
-        table.add_column("Data Packets", style="blue", justify="center")
-        table.add_column("Signal", style="magenta", justify="center")
+        table.add_column("Channel", style="cyan", justify="center")
+        table.add_column("Band", style="green", justify="center")
+        table.add_column("Dwell ms", style="yellow", justify="right")
+        table.add_column("Position", style="blue", justify="center")
 
-        _, network = networks_list[current_index]
+        channel, dwell_ms = channels[current_index]
         table.add_row(
-            network["ssid"],
-            str(network["channel"]),
-            str(len(network["clients"])),
-            str(network["data_packets"]),
-            str(network["signal"]),
+            str(channel),
+            "2.4GHz" if channel <= 14 else "5GHz",
+            str(dwell_ms),
+            f"{current_index + 1}/{len(channels)}",
         )
         return Panel(table, title="[bold blue]Network Hopper[/]", border_style=BORDER_STYLE, box=box.MINIMAL)
 
     try:
         with Live(create_hopper_table(), refresh_per_second=2) as live:
             while hopping:
-                _, network = networks_list[current_index]
-                app.command_runner.set_wireless_channel(app.interface_name, network["channel"])
+                channel, dwell_ms = channels[current_index]
+                app.command_runner.set_wireless_channel(app.interface_name, channel)
                 live.update(create_hopper_table())
-                time.sleep(2)
-                current_index = (current_index + 1) % len(networks_list)
+                time.sleep(max(0.25, dwell_ms / 1000))
+                current_index = (current_index + 1) % len(channels)
     except KeyboardInterrupt:
         app.console.print("\n[bold yellow]Network hopping stopped.[/]")
 
@@ -82,7 +104,7 @@ def run_select_target_network(app) -> None:
             str(network["signal"]),
             network["cipher"],
             str(len(network["clients"])),
-            playbook.akm_label,
+            playbook.module_id,
         )
 
     app.console.print(table)

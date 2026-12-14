@@ -9,6 +9,29 @@ from app.ui import render_menu_panel, target_banner
 from app.services.tools.technical_service import run_hashcat_job_manager
 from wifi.playbook import recommend_assessment
 
+# Attack options that require the capture radio to stay in monitor mode.
+# Dictionary cracking (4) reads files; Evil Twin (7) and MITM (8) manage the
+# adapter themselves, so they are intentionally not listed.
+_MONITOR_REQUIRED = {"1", "2", "3", "5", "6"}
+
+
+def _ensure_monitor_mode(app, choice: str) -> bool:
+    """Refuse capture-only modules unless the radio is actually monitoring."""
+    if choice not in _MONITOR_REQUIRED:
+        return True
+    try:
+        if app.wifi_adapter.is_monitor_mode(app.interface_name):
+            return True
+    except (OSError, RuntimeError) as exc:
+        app.logger.warning("Adapter mode probe failed: %s", exc)
+        return True
+    app.console.print("[warning]Monitor mode is required for this module.[/]")
+    app.console.print("[info]Enabling monitor mode automatically...[/]")
+    if not app.start_monitor_mode():
+        app.console.print("[error]Could not enable monitor mode; module not started.[/]")
+        return False
+    return True
+
 
 def run_attack_menu(app) -> None:
     while True:
@@ -57,7 +80,8 @@ def run_attack_menu(app) -> None:
             return
         action = actions.get(choice)
         if action:
-            action()
+            if _ensure_monitor_mode(app, choice):
+                action()
 
 
 def run_deauth_menu(app) -> None:

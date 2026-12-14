@@ -22,12 +22,16 @@ from app.safety import sanitize_filename
 from app.services.runtime_helpers import ensure_networks_lock, require_selected_network
 from app.ui import BORDER_STYLE, render_playbook_panel
 from attacks.commands import aireplay_deauth, airodump_capture, hcxdumptool_capture, hcxpcapngtool_convert
-from attacks.hashcat_jobs import HashcatJobStore
+from attacks.hashcat_jobs import CorruptJobStoreError, HashcatJobStore
 from config import DEFAULT_WORDLIST, HANDSHAKE_CAPTURE_TIMEOUT_SECONDS, HANDSHAKE_DIR, TMP_DIR
 from wifi.capture_quality import CaptureQualityReport, analyze_capture_quality
 from wifi.client_profiler import build_client_profiles
 from wifi.frame_intelligence import summarize_network_security
 from wifi.playbook import recommend_assessment
+
+
+CAPTURE_SUFFIXES = (".cap", ".pcapng", ".22000", ".16800")
+PMKID_SUFFIXES = (".22000", ".16800", ".pcapng")
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,9 @@ class CapturePolicy:
     deauth_interval_seconds: float = 8.0
     max_clients_per_burst: int = 4
     deauth_packets_per_client: int = 2
+    # A single radio cannot run airodump-ng and hcxdumptool at the same time.
+    # PMKID capture therefore runs as a short phase after the airodump phase.
+    pmkid_phase_seconds: float = 20.0
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,68 @@ class CaptureSession:
         return data
 
 
+def discover_capture_files(
+    root: Path | None = None,
+    *,
+    suffixes: tuple[str, ...] = CAPTURE_SUFFIXES,
+    recursive: bool = True,
+) -> list[Path]:
+    """Collect capture artifacts under ``root`` (recursively by default)."""
+    base = Path(root) if root is not None else HANDSHAKE_DIR
+    if not base.exists():
+        return []
+    allowed = {suffix.lower() for suffix in suffixes}
+    iterator = base.rglob("*") if recursive else base.glob("*")
+    return sorted(
+        path
+        for path in iterator
+        if path.is_file() and path.suffix.lower() in allowed
+    )
+
+
+def _normalized_mac(value: str) -> str:
+    return "".join(char for char in str(value) if char.isalnum()).lower()
+
+
+def pmkid_file_contains_bssid(pmkid_file: Path, bssid: str) -> bool:
+    """Return True when a 22000/16800 hash file contains the target AP field.
+
+    Line format is ``WPA*01*PMKID*MAC_AP*MAC_CLIENT*ESSID***``; field index 3 is
+    the access point MAC. Comparing it to the target prevents a capture from an
+    unrelated AP being reported as a successful PMKID for the selected network.
+    """
+    target = _normalized_mac(bssid)
+    if not target:
+        return False
+    path = Path(pmkid_file)
+    if not path.is_file():
+        return False
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                fields = line.strip().split("*")
+                if len(fields) >= 4 and fields[0] == "WPA" and _normalized_mac(fields[3]) == target:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def spawn_process(app, command, *, stdout=None, stderr=None, text: bool = False, bufsize: int = -1):
+    """Start a long-lived child through the app runner when one is available."""
+    runner = getattr(app, "command_runner", None)
+    if runner is not None:
+        return runner.popen(command, stdout=stdout, stderr=stderr, text=True if text else None, bufsize=bufsize)
+    return subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=stdout,
+        stderr=stderr,
+        text=text,
+        bufsize=bufsize,
+    )
+
+
 def run_handshake_capture_engine(app) -> None:
     """Capture a handshake with quality scoring, adaptive deauth, promotion, and manifest output."""
     record = require_selected_network(app)
@@ -129,7 +198,6 @@ def run_handshake_capture_engine(app) -> None:
     write_manifest(session)
 
     dump_proc: Optional[subprocess.Popen] = None
-    pmkid_proc: Optional[subprocess.Popen] = None
     last_quality_check = 0.0
     last_client_refresh = 0.0
     last_deauth = 0.0
@@ -138,7 +206,8 @@ def run_handshake_capture_engine(app) -> None:
 
     try:
         app.console.print(f"[info]Capture session:[/] [cyan]{session.session_id}[/]")
-        dump_proc = subprocess.Popen(
+        dump_proc = spawn_process(
+            app,
             airodump_capture(
                 app.interface_name,
                 channel=target.channel,
@@ -149,14 +218,11 @@ def run_handshake_capture_engine(app) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        if dump_proc is None:
+            raise RuntimeError("airodump-ng could not start (dry run or spawn failure)")
 
         if app.command_runner.which("hcxdumptool") is not None:
-            pmkid_proc = subprocess.Popen(
-                hcxdumptool_capture(app.interface_name, session.pmkid_pcapng, target.channel),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            session.notes.append("hcxdumptool PMKID source enabled")
+            session.notes.append("hcxdumptool PMKID source scheduled after airodump phase")
         else:
             session.notes.append("hcxdumptool not found; PMKID source skipped")
 
@@ -210,7 +276,15 @@ def run_handshake_capture_engine(app) -> None:
         app.console.print(f"\n[bold red]Error in handshake capture: {exc}[/]")
     finally:
         stop_process(dump_proc)
-        stop_process(pmkid_proc)
+        # The radio is free now; run the PMKID phase sequentially so the two
+        # capture tools never compete for the same interface. User aborts and
+        # hard errors keep their existing fast exit path.
+        pmkid_statuses = {"capturing", "timeout", "incomplete", "failed"}
+        needs_pmkid_phase = session.status in pmkid_statuses and not (
+            best_report and best_report.verdict == "crackable"
+        )
+        if needs_pmkid_phase:
+            run_pmkid_phase(app, session, target, policy)
 
         refresh_pmkid_hash(app, session)
         best_report = analyze_best_capture(session, target)
@@ -227,9 +301,11 @@ def run_handshake_capture_engine(app) -> None:
         if not session.hash_file and session.pmkid_hash.exists() and session.pmkid_hash.stat().st_size > 0:
             session.hash_file = str(session.pmkid_hash)
         if session.hash_file:
-            job_id = queue_hashcat_job(Path(session.hash_file))
+            job_id = queue_hashcat_job(Path(session.hash_file), logger=app.logger)
             if job_id:
                 session.hashcat_job_id = job_id
+            else:
+                session.notes.append("Hashcat job was not queued (missing wordlist or job store error)")
         session.ended_at = datetime.now().isoformat(timespec="seconds")
         session.duration_seconds = round(time.time() - started, 2)
         if session.best_verdict == "crackable" and session.status in {"capturing", "failed", "incomplete", "timeout"}:
@@ -405,6 +481,30 @@ def analyze_best_capture(session: CaptureSession, target: CaptureTarget) -> Opti
     return max(reports, key=lambda report: (report.score, report.path))
 
 
+def run_pmkid_phase(app, session: CaptureSession, target: CaptureTarget, policy: CapturePolicy) -> None:
+    """Capture PMKID on the free radio after the airodump phase finishes."""
+    if app.command_runner.which("hcxdumptool") is None:
+        return
+    proc: Optional[subprocess.Popen] = None
+    try:
+        proc = spawn_process(
+            app,
+            hcxdumptool_capture(app.interface_name, session.pmkid_pcapng, target.channel),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if proc is None:
+            return
+        try:
+            proc.wait(timeout=max(0.0, policy.pmkid_phase_seconds))
+        except subprocess.TimeoutExpired:
+            session.notes.append("PMKID phase reached its time limit")
+    except Exception as exc:
+        session.notes.append(f"PMKID phase failed: {exc}")
+    finally:
+        stop_process(proc)
+
+
 def refresh_pmkid_hash(app, session: CaptureSession) -> Optional[Path]:
     if app.command_runner.which("hcxpcapngtool") is None:
         return None
@@ -489,11 +589,16 @@ def export_hashcat_22000(app, capture_file: Path) -> Optional[Path]:
     return None
 
 
-def queue_hashcat_job(hash_file: Path) -> str:
+def queue_hashcat_job(hash_file: Path, *, logger=None) -> str:
     if not DEFAULT_WORDLIST.exists():
         return ""
     store = HashcatJobStore(TMP_DIR / "hashcat_jobs.json")
-    job = store.create_job(hash_file=hash_file, wordlist=DEFAULT_WORDLIST, mode=22000, workload=3)
+    try:
+        job = store.create_job(hash_file=hash_file, wordlist=DEFAULT_WORDLIST, mode=22000, workload=3)
+    except CorruptJobStoreError as exc:
+        if logger is not None:
+            logger.error(f"Hashcat job store is corrupt; refusing to overwrite: {exc}")
+        return ""
     return job.job_id
 
 

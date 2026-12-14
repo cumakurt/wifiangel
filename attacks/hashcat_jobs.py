@@ -18,6 +18,10 @@ from app.safety import sanitize_filename
 from attacks.commands import hashcat_crack, hashcat_restore
 
 
+class CorruptJobStoreError(RuntimeError):
+    """Raised when the job store exists but cannot be parsed safely."""
+
+
 @dataclass(frozen=True)
 class HashcatJob:
     job_id: str
@@ -74,14 +78,22 @@ class HashcatJobStore:
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
-    def _read_jobs_unlocked(self) -> list[HashcatJob]:
+    def _read_jobs_unlocked(self, *, strict: bool = False) -> list[HashcatJob]:
         if not self.path.exists():
             return []
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            if strict:
+                raise CorruptJobStoreError(
+                    f"Cannot parse hashcat job store at {self.path}; leaving it untouched."
+                ) from exc
             return []
         if not isinstance(raw, list):
+            if strict:
+                raise CorruptJobStoreError(
+                    f"Hashcat job store at {self.path} is not a JSON list; leaving it untouched."
+                )
             return []
         jobs = []
         for item in raw:
@@ -125,7 +137,7 @@ class HashcatJobStore:
     ) -> HashcatJob:
         digest = file_sha256(hash_file)
         with self._exclusive():
-            jobs = self._read_jobs_unlocked()
+            jobs = self._read_jobs_unlocked(strict=True)
             duplicate = _find_duplicate_in(
                 jobs,
                 digest,
@@ -161,7 +173,7 @@ class HashcatJobStore:
 
     def update_status(self, job_id: str, status: str) -> HashcatJob | None:
         with self._exclusive():
-            jobs = self._read_jobs_unlocked()
+            jobs = self._read_jobs_unlocked(strict=True)
             now = datetime.now().isoformat(timespec="seconds")
             updated = None
             out = []
@@ -198,6 +210,7 @@ class HashcatJobStore:
 
     def save_jobs(self, jobs: list[HashcatJob]) -> None:
         with self._exclusive():
+            self._read_jobs_unlocked(strict=True)
             self._write_jobs_unlocked(jobs)
 
 

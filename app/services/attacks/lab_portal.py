@@ -16,6 +16,11 @@ from urllib.parse import urlparse
 
 PORTAL_BIND_IP = "192.168.1.1"
 PORTAL_PORT = 80
+MAX_BODY_BYTES = 4096
+MAX_STORED_HITS = 500
+MAX_CONCURRENT_CONNECTIONS = 16
+REQUEST_TIMEOUT_SECONDS = 10
+_OVERSIZED_BODY = b"Request body too large.\n"
 
 _PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -48,6 +53,7 @@ class PortalState:
         self.log_path = log_path
         self.lock = threading.Lock()
         self.hits: list[dict[str, Any]] = []
+        self.total_hits = 0
 
     def record(self, client: str, method: str, path: str, user_agent: str) -> None:
         row = {
@@ -58,6 +64,10 @@ class PortalState:
             "user_agent": user_agent[:200],
         }
         with self.lock:
+            self.total_hits += 1
+            # Keep memory and the session log bounded; the total count keeps rising.
+            if len(self.hits) >= MAX_STORED_HITS:
+                return
             self.hits.append(row)
             try:
                 with self.log_path.open("a", encoding="utf-8") as handle:
@@ -68,11 +78,13 @@ class PortalState:
     @property
     def hit_count(self) -> int:
         with self.lock:
-            return len(self.hits)
+            return self.total_hits
 
 
 def _handler_class(state: PortalState):
     class LabPortalHandler(BaseHTTPRequestHandler):
+        timeout = REQUEST_TIMEOUT_SECONDS
+
         def log_message(self, _format: str, *_args: object) -> None:
             return
 
@@ -89,16 +101,27 @@ def _handler_class(state: PortalState):
                 length = 0
             if length < 0:
                 length = 0
-            to_read = min(length, 4096)
+            if length > MAX_BODY_BYTES:
+                self._reject_oversized_body()
+                return
+            to_read = min(length, MAX_BODY_BYTES)
             if to_read:
                 self.rfile.read(to_read)
-            leftover = length - to_read
-            while leftover > 0:
-                chunk = self.rfile.read(min(65536, leftover))
-                if not chunk:
-                    break
-                leftover -= len(chunk)
             self._serve("POST")
+
+        def _reject_oversized_body(self) -> None:
+            path = urlparse(self.path).path or "/"
+            client = self.client_address[0] if self.client_address else ""
+            agent = self.headers.get("User-Agent") or ""
+            state.record(client, "POST", path, agent)
+            # Respond without draining: the connection is closed immediately.
+            self.send_response(413)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(_OVERSIZED_BODY)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(_OVERSIZED_BODY)
+            self.close_connection = True
 
         def _serve(self, method: str, *, body: bool = True) -> None:
             path = urlparse(self.path).path or "/"
@@ -131,6 +154,26 @@ class LabCaptivePortal:
 
         class _Server(ThreadingHTTPServer):
             allow_reuse_address = True
+
+            def __init__(self, *args, max_connections: int = MAX_CONCURRENT_CONNECTIONS, **kwargs):
+                self._slots = threading.BoundedSemaphore(max_connections)
+                super().__init__(*args, **kwargs)
+
+            def process_request(self, request, client_address):
+                if not self._slots.acquire(blocking=False):
+                    self.shutdown_request(request)
+                    return
+                try:
+                    super().process_request(request, client_address)
+                except BaseException:
+                    self._slots.release()
+                    raise
+
+            def process_request_thread(self, request, client_address):
+                try:
+                    super().process_request_thread(request, client_address)
+                finally:
+                    self._slots.release()
 
         self._httpd = _Server((self.bind_ip, self.port), handler)
         self._httpd.daemon_threads = True

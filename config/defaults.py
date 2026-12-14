@@ -76,8 +76,8 @@ OPTIONAL_SYSTEM_TOOLS = {
     "reaver": ("reaver",),
     "bettercap": ("bettercap",),
     "hcxpcapngtool": ("hcxpcapngtool",),
-    "wpaclean": ("wpaclean",),
+    "pyrit": ("pyrit",),
+    "cowpatty": ("cowpatty",),
     "curl": ("curl",),
     "net-tools": ("ifconfig", "netstat", "arp"),
-    "network-manager": ("nmcli",),
 }

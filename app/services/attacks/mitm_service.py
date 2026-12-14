@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import shutil
@@ -38,6 +39,77 @@ from cleanup import apply_mitm_nat, remove_mitm_nat
 
 _MITM_PING_WORKERS = 32
 _MITM_PROGRESS_EVERY = 40
+_MITM_MAX_SCAN_HOSTS = 1024
+_MITM_HOSTNAME_TIMEOUT = 2.0
+_MITM_COMMAND_TIMEOUT = 3.0
+_MITM_MAX_PENDING_LOOKUPS = 32
+
+
+def hosts_in_subnet(
+    address: str,
+    netmask: str,
+    *,
+    max_hosts: int = _MITM_MAX_SCAN_HOSTS,
+) -> list[str]:
+    """Return usable host addresses for ``address/netmask``; skip ``address``.
+
+    Raises ``ValueError`` when the subnet is invalid or larger than ``max_hosts``.
+    """
+    try:
+        iface = ipaddress.ip_interface(f"{address}/{netmask}")
+    except ValueError as exc:
+        raise ValueError(f"Invalid address/netmask: {address!r}/{netmask!r}") from exc
+    network = iface.network
+    host_count = max(0, network.num_addresses - 2)
+    if host_count > max_hosts:
+        raise ValueError(
+            f"Subnet {network} has {host_count} usable hosts, above the {max_hosts} scan limit"
+        )
+    return [str(ip) for ip in network.hosts() if str(ip) != str(iface.ip)]
+
+
+def resolve_hostname(ip: str, *, timeout: float = _MITM_HOSTNAME_TIMEOUT) -> str:
+    """Resolve a PTR record with a bounded wait; a stuck lookup returns Unknown."""
+    result = {"name": "Unknown"}
+
+    def lookup() -> None:
+        try:
+            result["name"] = socket.gethostbyaddr(ip)[0]
+        except (OSError, UnicodeError):
+            pass
+
+    worker = threading.Thread(target=lookup, daemon=True)
+    worker.start()
+    worker.join(timeout=timeout)
+    return result["name"]
+
+
+class _AsyncHostnameResolver:
+    """Resolve names on daemon threads so the refresh loop never blocks."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: set[str] = set()
+        self._resolved: dict[str, str] = {}
+
+    def request(self, ip: str) -> None:
+        with self._lock:
+            if ip in self._resolved or ip in self._pending:
+                return
+            if len(self._pending) >= _MITM_MAX_PENDING_LOOKUPS:
+                return
+            self._pending.add(ip)
+        threading.Thread(target=self._resolve, args=(ip,), daemon=True).start()
+
+    def _resolve(self, ip: str) -> None:
+        name = resolve_hostname(ip)
+        with self._lock:
+            self._pending.discard(ip)
+            self._resolved[ip] = name
+
+    def get(self, ip: str) -> str:
+        with self._lock:
+            return self._resolved.get(ip, "Unknown")
 
 
 def host_is_reachable(ip: str, *, timeout: float = 1.5) -> bool:
@@ -54,16 +126,13 @@ def host_is_reachable(ip: str, *, timeout: float = 1.5) -> bool:
         return False
 
 
-def probe_subnet_hosts(
-    network_prefix: str,
+def _probe_hosts(
+    targets: list[str],
     *,
-    skip_ip: str,
     cancel: threading.Event,
     workers: int = _MITM_PING_WORKERS,
     on_progress=None,
 ) -> list[str]:
-    """Ping .1-.254 in parallel; skip skip_ip. Honors cancel between completions."""
-    targets = [f"{network_prefix}{i}" for i in range(1, 255) if f"{network_prefix}{i}" != skip_ip]
     found: list[str] = []
     completed = 0
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
@@ -84,6 +153,30 @@ def probe_subnet_hosts(
     return found
 
 
+def probe_subnet_hosts(
+    network_prefix: str,
+    *,
+    skip_ip: str,
+    cancel: threading.Event,
+    workers: int = _MITM_PING_WORKERS,
+    on_progress=None,
+) -> list[str]:
+    """Ping .1-.254 in parallel; skip skip_ip. Honors cancel between completions."""
+    targets = [f"{network_prefix}{i}" for i in range(1, 255) if f"{network_prefix}{i}" != skip_ip]
+    return _probe_hosts(targets, cancel=cancel, workers=workers, on_progress=on_progress)
+
+
+def probe_host_list(
+    targets: list[str],
+    *,
+    cancel: threading.Event,
+    workers: int = _MITM_PING_WORKERS,
+    on_progress=None,
+) -> list[str]:
+    """Ping an explicit host list in parallel, honoring cancel between completions."""
+    return _probe_hosts(list(targets), cancel=cancel, workers=workers, on_progress=on_progress)
+
+
 def run_mitm_attack(app) -> None:
     """Run MITM assessment workflow."""
     run_mitm_attack_impl(app)
@@ -102,6 +195,7 @@ def run_mitm_attack_impl(app) -> None:
     app.console.clear()
 
     interfaces = {}
+    netmasks = {}
     gateways = {}
     try:
         for interface in netifaces.interfaces():
@@ -113,6 +207,7 @@ def run_mitm_attack_impl(app) -> None:
                 if ip.startswith("127.") or not re.match(r"\d+\.\d+\.\d+\.\d+", ip):
                     continue
                 interfaces[interface] = ip
+                netmasks[interface] = addrs[netifaces.AF_INET][0].get("netmask") or "255.255.255.0"
         gateway_info = netifaces.gateways()
         if "default" in gateway_info and netifaces.AF_INET in gateway_info["default"]:
             gw_info = gateway_info["default"][netifaces.AF_INET]
@@ -159,7 +254,13 @@ def run_mitm_attack_impl(app) -> None:
         app.console.print(f"[bold red]No gateway found for interface {selected_iface}![/]")
         return
 
-    network_prefix = ".".join(selected_ip.split(".")[:3]) + "."
+    selected_netmask = netmasks.get(selected_iface) or "255.255.255.0"
+    try:
+        scan_targets = hosts_in_subnet(selected_ip, selected_netmask)
+    except ValueError as exc:
+        app.console.print(f"[bold red]{exc}[/]")
+        app.console.print("[warning]Use a narrower interface subnet for the MITM scan.[/]")
+        return
     online_hosts: dict = {}
     scan_cancel = threading.Event()
     saved_sigint = signal.getsignal(signal.SIGINT)
@@ -170,9 +271,8 @@ def run_mitm_attack_impl(app) -> None:
     signal.signal(signal.SIGINT, _mitm_scan_sigint)
     try:
         app.console.print("[bold cyan]Scanning network for live hosts (Ctrl+C to cancel)...[/]")
-        reachable = probe_subnet_hosts(
-            network_prefix,
-            skip_ip=selected_ip,
+        reachable = probe_host_list(
+            scan_targets,
             cancel=scan_cancel,
             on_progress=lambda done, total: app.console.print(
                 f"[dim]Probe {done}/{total} ({int(100 * done / total) if total else 0}%)...[/]"
@@ -181,10 +281,7 @@ def run_mitm_attack_impl(app) -> None:
         for ip in reachable:
             if scan_cancel.is_set():
                 break
-            try:
-                hostname = socket.gethostbyaddr(ip)[0]
-            except OSError:
-                hostname = "Unknown"
+            hostname = resolve_hostname(ip)
             try:
                 mac = app.get_mac(ip, selected_iface) or "Unknown"
             except Exception:
@@ -275,7 +372,11 @@ arp.spoof on"""
         with open("/proc/sys/net/ipv4/ip_forward", "r") as f:
             original_ip_forward = f.read().strip()
         app.console.print("[bold blue]Enabling IP forwarding...[/]")
-        subprocess.run(["sysctl", "-w", "net.ipv4.ip_forward=1"], stdout=subprocess.DEVNULL)
+        subprocess.run(
+            ["sysctl", "-w", "net.ipv4.ip_forward=1"],
+            stdout=subprocess.DEVNULL,
+            timeout=5,
+        )
         app.console.print("[bold blue]Setting up traffic forwarding rules...[/]")
         app._mitm_out_iface = selected_iface
         apply_mitm_nat(out_iface=selected_iface)
@@ -283,12 +384,15 @@ arp.spoof on"""
             f.write(f"# Traffic log started at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
             f.write(f"# Interface: {selected_iface}, IP: {selected_ip}, Gateway: {selected_gateway}\n\n")
         app.console.print("[bold green]Starting BetterCAP and preparing assessment environment...[/]")
-        bettercap_process = subprocess.Popen(
+        bettercap_process = app.command_runner.popen(
             bettercap_command(selected_iface, str(bettercap_script)),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             universal_newlines=True,
         )
+        if bettercap_process is None:
+            app.console.print("[bold red]Session failed to start. Raw output is disabled for privacy.[/]")
+            return
         time.sleep(3)
         if bettercap_process.poll() is not None:
             app.console.print("[bold red]Session failed to start. Raw output is disabled for privacy.[/]")
@@ -302,6 +406,8 @@ arp.spoof on"""
         layout["left_column"].split_column(Layout(name="network_traffic", ratio=3), Layout(name="redacted_findings", ratio=2))
         layout["right_column"].split_column(Layout(name="session", ratio=2), Layout(name="clients", ratio=3))
         attack_stats = {"start_time": time.time(), "packets": 0, "bytes": 0, "clients": {}, "last_traffic": [], "sensitive_matches": []}
+        hostname_resolver = _AsyncHostnameResolver()
+        probe_failure_reported = False
 
         def update_traffic_log(data):
             try:
@@ -325,26 +431,36 @@ arp.spoof on"""
                     minutes, seconds = divmod(remainder, 60)
                     elapsed_str = f"{int(hours):02d}:{int(minutes):02d}:{int(seconds):02d}"
                     try:
-                        ifconfig_output = app.command_runner.check_output(["ifconfig", selected_iface])
+                        ifconfig_output = app.command_runner.check_output(
+                            ["ifconfig", selected_iface],
+                            timeout=_MITM_COMMAND_TIMEOUT,
+                        )
                         rx_match = re.search(r"RX packets (\d+).*?bytes (\d+)", ifconfig_output, re.DOTALL)
                         if rx_match:
                             attack_stats["packets"] = int(rx_match.group(1))
                             attack_stats["bytes"] = int(rx_match.group(2))
-                        arp_output = app.command_runner.check_output(["arp", "-a"])
+                        arp_output = app.command_runner.check_output(
+                            ["arp", "-a"],
+                            timeout=_MITM_COMMAND_TIMEOUT,
+                        )
                         for line in arp_output.splitlines():
                             match = re.search(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-f:]+)", line)
                             if match:
                                 ip, mac = match.groups()
                                 if mac != "00:00:00:00:00:00" and mac != "ff:ff:ff:ff:ff:ff" and ip not in attack_stats["clients"]:
-                                    hostname = "Unknown"
-                                    try:
-                                        hostname = socket.gethostbyaddr(ip)[0]
-                                    except Exception:
-                                        pass
+                                    # Resolution runs on a daemon thread; the table refreshes later.
+                                    hostname_resolver.request(ip)
+                                    hostname = hostname_resolver.get(ip)
                                     attack_stats["clients"][ip] = {"mac": mac, "first_seen": datetime.now(), "hostname": hostname}
-                                    update_traffic_log(f"New client detected: {ip} ({mac}) - {hostname}")
+                                    update_traffic_log(f"New client detected: {ip} ({mac}) - pending name")
                     except (OSError, subprocess.SubprocessError) as exc:
                         app.logger.warning("Local statistics unavailable: %s", exc)
+                        if not probe_failure_reported:
+                            probe_failure_reported = True
+                            app.console.print(
+                                "[warning]Local interface/ARP probes are slow or unavailable; "
+                                "the session keeps running and retries.[/]"
+                            )
 
                     header = Panel(
                         Group(
@@ -383,7 +499,9 @@ arp.spoof on"""
                     if attack_stats["clients"]:
                         sorted_clients = sorted(attack_stats["clients"].items(), key=lambda x: x[1]["first_seen"], reverse=True)
                         for ip, data in sorted_clients[:18]:
-                            clients_table.add_row(ip, data["mac"], data.get("hostname") or "—")
+                            resolved = hostname_resolver.get(ip)
+                            label = resolved if resolved != "Unknown" else (data.get("hostname") or "—")
+                            clients_table.add_row(ip, data["mac"], label)
                     else:
                         clients_table.add_row("—", "—", "[dim]No ARP clients yet[/]")
                     layout["clients"].update(
@@ -492,6 +610,7 @@ def get_mac(app, ip, interface):
                 arp_lookup_command(ip),
                 stderr=subprocess.DEVNULL,
                 text=True,
+                timeout=_MITM_COMMAND_TIMEOUT,
             )
         except Exception as exc:
             app.logger.debug(f"ARP cache lookup failed for {ip}: {str(exc)}")
@@ -507,6 +626,7 @@ def get_mac(app, ip, interface):
             ping_probe_command(ip),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=_MITM_COMMAND_TIMEOUT,
         )
         mac_address = read_arp_cache()
         if mac_address:
@@ -568,6 +688,7 @@ def start_bettercap(app, interface, target_ip, gateway, script_path=None):
                 text=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=10,
             )
             app.console.print("[bold green]Manually activated ARP spoofing[/]")
         except Exception:

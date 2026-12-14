@@ -51,6 +51,23 @@ def run_change_channel(app) -> None:
         app.console.print("[bold red]Invalid channel number![/]")
 
 
+def _radio_state_report(app) -> str:
+    """Read-only radio state: rfkill block list and regulatory domain."""
+    sections: list[str] = []
+    for command, title in (
+        (["rfkill", "list"], "rfkill"),
+        (["iw", "reg", "get"], "Regulatory domain"),
+    ):
+        try:
+            result = app.command_runner.run(command, capture_output=True, timeout=5)
+        except (OSError, RuntimeError, ValueError) as exc:
+            app.logger.debug("Radio state probe failed for %s: %s", command[0], exc)
+            continue
+        if getattr(result, "ok", False) and (result.stdout or "").strip():
+            sections.append(f"[meta]{title}[/]\n{result.stdout.strip()}")
+    return "\n\n".join(sections)
+
+
 def run_show_adapter_info(app) -> None:
     try:
         info = app.command_runner.check_output(["iwconfig", app.interface_name], timeout=5)
@@ -60,6 +77,13 @@ def run_show_adapter_info(app) -> None:
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         app.logger.error("Adapter information unavailable: %s", exc)
         app.console.print("[error]Adapter information is unavailable.[/]")
+    radio_state = _radio_state_report(app)
+    if radio_state:
+        app.console.print(
+            Panel(radio_state, title="Radio state", border_style=BORDER_STYLE, box=box.MINIMAL)
+        )
+    else:
+        app.console.print("[meta]rfkill and iw reg are unavailable; radio state not verified.[/]")
 
 
 def run_select_capture_interface(app) -> None:

@@ -10,6 +10,7 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 
 from app.ui import BORDER_STYLE
+from app.services.system.recovery_service import reconcile_previous_session
 
 
 def initialize_adapter(app, required_binaries) -> None:
@@ -60,6 +61,7 @@ def initialize_adapter(app, required_binaries) -> None:
 
         app.console.print(f"[success]OK[/] [meta]Adapter ready[/]  [cyan]{app.interface_name}[/]")
         app.logger.info(f"WiFi adapter initialized: {app.interface_name}")
+        reconcile_previous_session(app)
     except (KeyboardInterrupt, EOFError):
         app.console.print("[warning]Startup cancelled.[/]")
         sys.exit(130)

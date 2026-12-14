@@ -28,6 +28,19 @@ from wifi.packets import get_security_info as packet_get_security_info
 from wifi.packets import parse_client_observation, parse_network_observation
 
 
+def _start_scan_process(app, argv: list[str]) -> Optional[subprocess.Popen]:
+    """Start airodump-ng through the owned-children runner so exit can reap it."""
+    runner = getattr(app, "command_runner", None)
+    if runner is not None:
+        return runner.popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def run_airodump_scan_loop(app) -> None:
     """Passive discovery via airodump-ng CSV (--band abg); merge rows into app.networks."""
     tmp = Path(TMP_DIR)
@@ -38,17 +51,12 @@ def run_airodump_scan_loop(app) -> None:
     proc: Optional[subprocess.Popen] = None
     last_stat: Optional[tuple[int, int]] = None
     try:
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        proc = _start_scan_process(app, argv)
         while app.scanning:
             time.sleep(1.05)
-            if proc.poll() is not None:
+            if proc is None or proc.poll() is not None:
                 app.scanning = False
-                app.logger.error(f"Background process stopped (code {proc.returncode})")
+                app.logger.error(f"Background process stopped (code {getattr(proc, 'returncode', 'unknown')})")
                 break
             if not csv_path.is_file():
                 continue
@@ -98,12 +106,6 @@ def run_airodump_scan_loop(app) -> None:
                             }
                         else:
                             prev = app.networks[bssid]
-                            merged_clients = set(prev["clients"])
-                            merged_clients.update(st_clients)
-                            merged_signals = dict(prev.get("client_signals") or {})
-                            merged_signals.update(client_signals)
-                            merged_probes = set(prev.get("probes") or set())
-                            merged_probes.update(probes)
                             upd = {
                                 "last_seen": now,
                                 "signal": sig,
@@ -111,9 +113,12 @@ def run_airodump_scan_loop(app) -> None:
                                 "data_packets": max(prev.get("data_packets", 0), data_packets),
                                 "cipher": cipher_str,
                                 "wps": wps or prev.get("wps", False),
-                                "clients": merged_clients,
-                                "client_signals": merged_signals,
-                                "probes": merged_probes,
+                                # The CSV export is the authority for the associated
+                                # station list; merging would keep departed clients
+                                # in deauth and targeting decisions forever.
+                                "clients": set(st_clients),
+                                "client_signals": client_signals,
+                                "probes": probes,
                             }
                             if ch > 0:
                                 upd["channel"] = ch

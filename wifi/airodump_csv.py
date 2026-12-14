@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import io
 import re
 from pathlib import Path
 from typing import Any
@@ -74,8 +73,9 @@ def parse_airodump_csv(path: Path) -> tuple[list[dict[str, str]], list[dict[str,
 
     if ap_header_idx is not None:
         end = sta_header_idx if sta_header_idx is not None else len(lines)
-        ap_block = "\n".join(lines[ap_header_idx:end])
-        reader = csv.DictReader(io.StringIO(ap_block))
+        # DictReader consumes the line slice directly; rebuilding strings with
+        # join/StringIO doubled the allocation cost on every CSV write.
+        reader = csv.DictReader(lines[ap_header_idx:end])
         for raw_row in reader:
             row = _row_dict(raw_row)
             bssid = _norm_mac(row.get("BSSID", ""))
@@ -84,8 +84,7 @@ def parse_airodump_csv(path: Path) -> tuple[list[dict[str, str]], list[dict[str,
             aps.append(row)
 
     if sta_header_idx is not None:
-        sta_block = "\n".join(lines[sta_header_idx:])
-        reader = csv.DictReader(io.StringIO(sta_block))
+        reader = csv.DictReader(lines[sta_header_idx:])
         for raw_row in reader:
             row = _row_dict(raw_row)
             smac = _station_mac(row)

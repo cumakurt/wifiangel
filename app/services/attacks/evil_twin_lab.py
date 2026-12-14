@@ -8,6 +8,26 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 PORTAL_IP = "192.168.1.1"
+HOSTAPD_CHANNEL_MAX = 177
+
+
+def hostapd_hw_mode(channel: int) -> str:
+    """Return the hostapd hw_mode for a channel (5 GHz channels use ``a``)."""
+    return "a" if int(channel) > 13 else "g"
+
+
+def valid_hostapd_channel(channel: int) -> bool:
+    """True for the 2.4 GHz (1-14) and 5 GHz (32-177) channel ranges."""
+    return 1 <= channel <= 14 or 32 <= channel <= HOSTAPD_CHANNEL_MAX
+
+
+def coerce_hostapd_channel(value: object, *, fallback: int = 1) -> int:
+    """Parse a channel value, falling back when it is missing or out of range."""
+    try:
+        channel = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    return channel if valid_hostapd_channel(channel) else fallback
 
 
 def hostapd_radio_lines(
@@ -17,19 +37,22 @@ def hostapd_radio_lines(
     channel: int,
     isolate_clients: bool = False,
 ) -> list[str]:
+    hw_mode = hostapd_hw_mode(channel)
     lines = [
         f"interface={ap_iface}",
         "driver=nl80211",
         f"ssid={ssid}",
-        "hw_mode=g",
-        f"channel={channel}",
+        f"hw_mode={hw_mode}",
+        f"channel={int(channel)}",
         "macaddr_acl=0",
         "auth_algs=1",
         "ignore_broadcast_ssid=0",
         "wmm_enabled=1",
         "ieee80211n=1",
-        "ht_capab=[HT40+][SHORT-GI-40][DSSS_CCK-40]",
     ]
+    # HT40+ needs a valid 2.4 GHz channel pair; 12/13 and 5 GHz use plain HT.
+    if hw_mode == "g" and 1 <= int(channel) <= 11:
+        lines.append("ht_capab=[HT40+][SHORT-GI-40][DSSS_CCK-40]")
     if isolate_clients:
         lines.append("ap_isolate=1")
     return lines

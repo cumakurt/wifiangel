@@ -95,6 +95,7 @@ class WiFiAdapterManager:
         self.sleep = sleep
         self.pending_restore: dict[str, str] = {}
         self._sys_class_net = sys_class_net or Path("/sys/class/net")
+        self._probe_timeout = 5.0
 
     def list_wireless_interfaces(self) -> List[str]:
         names = list_wireless_interfaces_sysfs(self._sys_class_net)
@@ -102,35 +103,35 @@ class WiFiAdapterManager:
             return names
 
         try:
-            output = self.runner.check_output(["iwconfig"], stderr=subprocess.STDOUT)
+            output = self.runner.check_output(["iwconfig"], stderr=subprocess.STDOUT, timeout=self._probe_timeout)
             names = parse_iwconfig_wireless_interfaces(output)
             if names:
                 return names
-        except (FileNotFoundError, subprocess.CalledProcessError, OSError):
+        except (FileNotFoundError, subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
             pass
 
         try:
-            output = self.runner.check_output(["iw", "dev"], stderr=subprocess.DEVNULL)
+            output = self.runner.check_output(["iw", "dev"], stderr=subprocess.DEVNULL, timeout=self._probe_timeout)
             names = parse_iw_dev_interfaces(output)
             if names:
                 return sorted(set(names))
-        except (FileNotFoundError, subprocess.CalledProcessError, OSError):
+        except (FileNotFoundError, subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
             pass
 
         return []
 
     def find_monitor_interface(self) -> Optional[str]:
         try:
-            output = self.runner.check_output(["iw", "dev"], stderr=subprocess.DEVNULL)
+            output = self.runner.check_output(["iw", "dev"], stderr=subprocess.DEVNULL, timeout=self._probe_timeout)
             name = parse_iw_dev_monitor_interface(output)
             if name:
                 return name
-        except (FileNotFoundError, subprocess.CalledProcessError, OSError):
+        except (FileNotFoundError, subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
             pass
         try:
-            output = self.runner.check_output(["iwconfig"], stderr=subprocess.STDOUT)
+            output = self.runner.check_output(["iwconfig"], stderr=subprocess.STDOUT, timeout=self._probe_timeout)
             return parse_iwconfig_monitor_interface(output)
-        except (FileNotFoundError, subprocess.CalledProcessError, OSError):
+        except (FileNotFoundError, subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
             return None
 
     def get_interface_type(self, interface: str) -> Optional[str]:
@@ -225,6 +226,7 @@ class WiFiAdapterManager:
             ["ip", "link", "set", interface, "down"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=self._probe_timeout,
         )
 
     def set_link_up(self, interface: str) -> None:
@@ -232,6 +234,7 @@ class WiFiAdapterManager:
             ["ip", "link", "set", interface, "up"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=self._probe_timeout,
         )
 
     def missing_tools(self, tools: Iterable[str]) -> List[str]:

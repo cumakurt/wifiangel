@@ -27,6 +27,74 @@ from config import AUTO_HACK_SESSIONS_DIR, DEFAULT_WORDLIST, ROCKYOU_WORDLIST
 from wifi.playbook import recommend_assessment
 
 
+def validate_network_record(network: dict) -> dict:
+    """Normalize a scan record into the fields used by the auto-hack flow."""
+    validated = {
+        "ssid": str(network.get("ssid", "Unknown")),
+        "channel": int(network.get("channel", 1)) if str(network.get("channel", 1)).isdigit() else 1,
+        "cipher": str(network.get("cipher", "Unknown")),
+        "signal": int(network.get("signal", 0)) if str(network.get("signal", 0)).lstrip("-").isdigit() else 0,
+    }
+    clients = network.get("clients", set())
+    if not isinstance(clients, set):
+        clients = set(clients) if clients else set()
+    validated["clients"] = clients
+    validated["wps"] = bool(network.get("wps", False))
+    return validated
+
+
+def classify_selected_networks(scored_networks: list, selected_indices: list[int]) -> tuple[list, list]:
+    """Split selected targets into assessable networks and recorded skips."""
+    assessable = []
+    skipped = []
+    for index, (bssid, network, _score) in enumerate(scored_networks, 1):
+        if index not in selected_indices and selected_indices:
+            continue
+        if not isinstance(network, dict):
+            skipped.append({"bssid": bssid, "ssid": "Unknown", "reason": "invalid network record"})
+            continue
+        validated = validate_network_record(network)
+        playbook = recommend_assessment(validated)
+        if playbook.skip_psk_capture:
+            skipped.append(
+                {
+                    "bssid": bssid,
+                    "ssid": validated["ssid"],
+                    "reason": playbook.reason or f"playbook selected {playbook.menu_label}",
+                }
+            )
+            continue
+        if validated["clients"]:
+            assessable.append((bssid, validated))
+        else:
+            skipped.append(
+                {
+                    "bssid": bssid,
+                    "ssid": validated["ssid"],
+                    "reason": playbook.reason or "no associated clients observed",
+                }
+            )
+    return assessable, skipped
+
+
+def render_skipped_targets(app, skipped: list[dict]) -> None:
+    """Render skipped selections with the playbook reason instead of dropping them."""
+    if not skipped:
+        return
+    table = Table(
+        show_header=True,
+        header_style="bold yellow",
+        box=box.MINIMAL,
+        border_style="yellow",
+        title="[bold yellow]Skipped Targets[/]",
+    )
+    table.add_column("Network", style="cyan")
+    table.add_column("Reason", style="yellow")
+    for entry in skipped:
+        table.add_row(f"{entry['ssid']} ({entry['bssid']})", escape_markup(entry["reason"]))
+    app.console.print(table)
+
+
 def run_auto_hack(app) -> None:
     """Automated wireless assessment orchestration for discovered networks."""
     try:
@@ -206,48 +274,29 @@ def run_auto_hack(app) -> None:
                 f.write(f"{i}. {network['ssid']} ({bssid}) - Score: {score}{selected_mark}\n")
             f.write("\n")
 
-        networks_with_clients = []
-        for i, (bssid, network, _score) in enumerate(scored_networks, 1):
-            if i not in selected_indices and selected_indices:
-                continue
-            try:
-                if not isinstance(network, dict):
-                    app.logger.warning(f"Invalid network data for {bssid}: not a dictionary")
-                    continue
-                validated_network = {
-                    "ssid": str(network.get("ssid", "Unknown")),
-                    "channel": int(network.get("channel", 1)) if str(network.get("channel", 1)).isdigit() else 1,
-                    "cipher": str(network.get("cipher", "Unknown")),
-                    "signal": int(network.get("signal", 0)) if str(network.get("signal", 0)).lstrip("-").isdigit() else 0,
-                }
-                clients = network.get("clients", set())
-                if not isinstance(clients, set):
-                    clients = set(clients) if clients else set()
-                validated_network["clients"] = clients
-                validated_network["wps"] = bool(network.get("wps", False))
-                playbook = recommend_assessment(validated_network)
-                if playbook.skip_psk_capture:
-                    app.logger.info(
-                        "Skipping %s (%s): playbook %s",
-                        validated_network["ssid"],
-                        bssid,
-                        playbook.module_id,
-                    )
-                    continue
-                if validated_network["clients"]:
-                    networks_with_clients.append((bssid, validated_network))
-                    app.logger.debug(f"Validated network data for {validated_network['ssid']} ({bssid})")
-                else:
-                    app.logger.debug(f"Skipping network {validated_network['ssid']} ({bssid}): no clients")
-            except Exception as exc:
-                app.logger.error(f"Error validating network {bssid}: {str(exc)}")
-                continue
+        networks_with_clients, skipped_targets = classify_selected_networks(
+            scored_networks, selected_indices
+        )
+        for entry in skipped_targets:
+            app.logger.info(
+                "Skipping %s (%s): %s",
+                entry["ssid"],
+                entry["bssid"],
+                entry["reason"],
+            )
+        render_skipped_targets(app, skipped_targets)
+        with open(report_file, "a", encoding="utf-8") as f:
+            if skipped_targets:
+                f.write("Skipped Targets:\n")
+                for entry in skipped_targets:
+                    f.write(f"- {entry['ssid']} ({entry['bssid']}): {entry['reason']}\n")
+                f.write("\n")
 
         if not networks_with_clients:
-            app.console.print("[error]No networks with connected clients. Active assessment requires observed clients.[/]")
-            app.logger.error("No networks with connected clients")
+            app.console.print("[error]No selected networks are assessable. See skipped targets above.[/]")
+            app.logger.error("No assessable networks among the selection")
             with open(report_file, "a", encoding="utf-8") as f:
-                f.write("ERROR: No networks with connected clients found\n")
+                f.write("ERROR: No assessable networks among the selection\n")
             app._auto_hack_cleanup()
             return
 

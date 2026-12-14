@@ -28,7 +28,7 @@ def render_main(console, interface, mode, scanning=False):
     ]
     if scanning:
         intro.append(
-            "[success]LIVE[/] [meta]Network scan running (table updates below; option 2 stops scan)[/]"
+            "[success]LIVE[/] [meta]Network scan running (press Ctrl+C here to stop the scan)[/]"
         )
 
     render_menu_panel(
@@ -37,7 +37,7 @@ def render_main(console, interface, mode, scanning=False):
         intro_lines=intro,
         items=[
             ("1", "Start monitor mode"),
-            ("2", "Start or stop network scan"),
+            ("2", "Start network scan (Ctrl+C stops)"),
             ("3", "Select target network"),
             ("4", "Attack techniques"),
             ("5", "Tools"),
@@ -78,6 +78,17 @@ def run_main_menu(app) -> None:
                 app.scanning = True
                 app.scan_thread = threading.Thread(target=app.scan_networks, daemon=True)
                 app.scan_thread.start()
+                # The scan owns the console while its live table refreshes. Wait here
+                # instead of prompting with Prompt.ask, so drawing and input never
+                # interleave on the same terminal.
+                app.console.print("[info]Scan running. Press Ctrl+C to stop and return to the menu.[/]")
+                try:
+                    while app.scan_thread.is_alive():
+                        app.scan_thread.join(timeout=0.5)
+                except KeyboardInterrupt:
+                    app.console.print("\n[bold yellow]Stopping network scan...[/]")
+                    stop_scan(app)
+                continue
             elif choice == "3":
                 app.select_target_network()
             elif choice == "4":

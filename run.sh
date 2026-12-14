@@ -31,6 +31,18 @@ PKG_MGR=""
 log() { printf '%s\n' "$*"; }
 err() { printf '%s\n' "$*" >&2; }
 
+# Upper bound for package/venv installs so a stalled mirror cannot freeze the launcher.
+INSTALL_TIMEOUT="${WIFIANGEL_INSTALL_TIMEOUT:-900}"
+TMP_FILES=()
+
+cleanup_tmp_files() {
+  local file
+  for file in "${TMP_FILES[@]:-}"; do
+    [[ -n "$file" ]] && rm -f "$file"
+  done
+}
+trap cleanup_tmp_files EXIT
+
 die() {
   err "[!] $*"
   exit 1
@@ -40,11 +52,20 @@ need_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+run_limited() {
+  if need_cmd timeout; then
+    timeout --foreground "$INSTALL_TIMEOUT" "$@"
+  else
+    "$@"
+  fi
+}
+
 run_quiet() {
   local out rc
   out="$(mktemp)"
+  TMP_FILES+=("$out")
   set +e
-  "$@" >"$out" 2>&1
+  run_limited "$@" >"$out" 2>&1
   rc=$?
   set -e
   if [[ "$rc" -ne 0 ]]; then
@@ -492,7 +513,7 @@ file_hash() {
 
 environment_valid() {
   [[ -x "$VENV/bin/python" && -f "$VENV/pyvenv.cfg" ]] || return 1
-  "$VENV/bin/python" -IB -c '
+  run_limited "$VENV/bin/python" -IB -c '
 import importlib.util, sys
 from pathlib import Path
 cfg = Path(sys.prefix, "pyvenv.cfg").read_text()

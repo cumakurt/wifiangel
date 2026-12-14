@@ -77,8 +77,8 @@ Both the interactive dashboard and the plain listing return 1 for incomplete lis
 | Area | What it does |
 |------|----------------|
 | **Monitor mode** | Puts the chosen adapter into monitor mode via `airmon-ng` / `iw`, with interface resolution (e.g. `wlan0` → `wlan0mon`) through `WiFiAdapterManager`. Main menu option **7** switches back to managed mode. |
-| **Network discovery** | Passive scan using **`airodump-ng`** CSV export (`--band abg`). The scan loop skips a full re-parse when the CSV file has not changed. Results merge into an in-memory AP list: SSID, BSSID, channel, security, signal, clients, and WPS hints. |
-| **Live scan UI** | While scanning from the main menu, a live Rich **table** updates; option **2** starts or stops the same scan. |
+| **Network discovery** | Passive scan using **`airodump-ng`** CSV export (`--band abg`). The scan loop skips a full re-parse when the CSV file has not changed, and each parse replaces the AP client set so departed stations leave deauth and targeting decisions. |
+| **Live scan UI** | While scanning from the main menu, a live Rich **table** updates and the menu waits for the scan instead of prompting, so drawing and input never interleave; **Ctrl+C** stops the scan and returns to the menu. |
 | **Target selection** | Choose a BSSID from discovered networks. The TUI shows an **assessment playbook**: AKM (PSK/SAE/802.1X/Open), capture mode (active vs passive), and the next existing module. PMF/SAE-only targets skip deauth. |
 
 ### Attack techniques menu
@@ -91,18 +91,18 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | **2** | **Deauthentication** | Submenu: broadcast deauth to all associated clients, or targeted deauth to one client MAC (`aireplay-ng`). |
 | **3** | **PMKID capture** | `hcxdumptool` capture to `pcapng`, conversion with **`hcxpcapngtool`** to **22000** hash format, optional PMKID verification helpers. |
 | **4** | **Dictionary attack** | Run **`aircrack-ng`** (or related flow) against a captured handshake using a wordlist (defaults under `config/defaults.py`). The result table shows recovered passphrases. |
-| **5** | **Hybrid (handshake + PMKID)** | Combined capture path: handshake and PMKID in one workflow, then crack attempts as data becomes available. |
+| **5** | **Hybrid (handshake + PMKID)** | Combined capture path: `airodump-ng` handshake capture first, then a sequential `hcxdumptool` PMKID phase on the same radio (one tool at a time), followed by a dictionary crack attempt on the captured artifacts. |
 | **6** | **WPS attack** | **`reaver`**: Pixie Dust (`-K 1`) or PIN brute force, with live output in the TUI (requires WPS-enabled target). |
-| **7** | **Evil Twin lab** | **`hostapd`** + **`dnsmasq`** fake AP. Optional **lab captive portal** (HTTP + DNS sink) and **client isolation** with a two-lease AP reachability check. NAT uses scoped `WIFIANGEL_ET_*` chains (no host-wide `iptables -F`). Session `hostapd`/`dnsmasq` processes are stopped by PID on teardown. SSID defaults to the selected target, otherwise the most-probed client PNL name from the last scan. |
+| **7** | **Evil Twin lab** | **`hostapd`** + **`dnsmasq`** fake AP. Optional **lab captive portal** (HTTP + DNS sink) and **client isolation** with a two-lease AP reachability check. NAT uses scoped `WIFIANGEL_ET_*` chains (no host-wide `iptables -F`). The AP channel follows the target band (`hw_mode` `g`/`a`, including channels 12-13 and 5 GHz). Cancelling before hostapd starts restores the previous radio mode. Session `hostapd`/`dnsmasq` processes are stopped by PID on teardown. SSID defaults to the selected target, otherwise the most-probed client PNL name from the last scan. |
 | **8** | **Man-in-the-Middle toolkit** | Requires **`bettercap`**: interface + gateway selection, **parallel ping sweep** for live hosts (Ctrl+C cancels), ARP spoof + sniff caplet, Rich **Live** dashboard. NAT uses a scoped `WIFIANGEL_MITM_NAT` chain and never flushes the host firewall. Session logs under `logs/mitm/<timestamp>/`. |
-| **9** | **Hashcat job manager** | Queue dictionary, **rules** (`-r`), or **mask** (`-a 3`) jobs against `.22000` hashes; list status and show `--restore` argv. Jobs are stored with a file lock and atomic replace. Same store as Tools → Technical intelligence. |
+| **9** | **Hashcat job manager** | Queue dictionary, **rules** (`-r`), or **mask** (`-a 3`) jobs against `.22000` hashes; list status, show argv, **run a queued job** (Ctrl+C pauses it) and **resume with `--restore`**. Recovered passphrases are read from the potfile via `hashcat --show`. Jobs are stored with a file lock and atomic replace; a corrupt store is refused rather than overwritten. Same store as Tools → Technical intelligence. |
 | **10** | **EAP lab AP** | Local **WPA-EAP** access point via **`hostapd` `eap_server`** (PEAP/TTLS, operator-chosen lab identity). Self-signed cert; **not** an external RADIUS relay. Same dual-radio / DHCP / optional portal path as the PSK Evil Twin lab. |
 
 ### Tools menu
 
 | # | Feature | Summary |
 |---|---------|---------|
-| **1** | **Wi-Fi adapter settings** | Toggle **monitor / managed** mode, **set channel**, show adapter info, **select capture NIC** and optional second **AP NIC** for Evil Twin without restarting the TUI. |
+| **1** | **Wi-Fi adapter settings** | Toggle **monitor / managed** mode, **set channel**, show adapter info with read-only **rfkill** and **`iw reg get`** state, **select capture NIC** and optional second **AP NIC** for Evil Twin without restarting the TUI. |
 | **2** | **Network statistics** | Paged session observations. Columns adapt to the terminal width. Seen counts distinct observed clients. Times refer to record updates. |
 | **3** | **Client history** | Historical associations without per-client packet estimates. |
 | **4** | **MAC address changer** | Wrapper around **`macchanger`**: show, random, custom, restore. |
@@ -113,7 +113,7 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | **9** | **Bluetooth and IoT scan** | **`bleak`**-based BLE discovery; lists nearby BLE devices when available. |
 | **10** | **Internet speed** | After confirmation, measures 100 MB down and 0.5 MB of synthetic data up using Cloudflare and tests latency to 8.8.8.8. Uses the default route and includes connection setup. Incomplete transfers show as unavailable. |
 | **17** | **Technical intelligence** | Submenu: capture quality, 802.11 frame intel, artifact index, hashcat jobs, PMF/WPA3 table, client/interface profilers, telemetry, and the former Tools 11–16 analyzers. |
-| **18** | **Network hopper** | Dwell on each discovered AP channel in turn. |
+| **18** | **Network hopper** | Follow the adaptive channel plan: channels are ordered by observed value and each one is held for its planned dwell time instead of a fixed interval. |
 | **19** | **Generate HTML session report** | Preview counts and select masked (default), private or cancel. Private reports can contain names and recent log entries. |
 | **20** | **Probe SSIDs (client PNL)** | Rank SSIDs from airodump-ng **Probed ESSIDs**, including unassociated stations. The top usable name is the Evil Twin default when no broadcast target SSID is selected. |
 | **21** | **Session browser** | Browse `handshake/`, `auto_hack_sessions/`, `logs/mitm/`, and hashcat jobs. Re-validate artifacts, queue a dictionary hashcat job, or attach rows to the Tools 19 HTML report. |
@@ -167,7 +167,7 @@ Installed packages: `rich`, `scapy`, `netifaces`, `bleak`, `zeroconf`.
 | Evil Twin / EAP lab AP | `hostapd`, `dnsmasq`, `openssl`; `iptables`, `iproute2` |
 | WPS | `reaver` |
 | MITM | `bettercap` |
-| Optional helpers | `curl`, `nmcli`, `macchanger`, `net-tools` (`ifconfig`), `wpaclean` |
+| Optional helpers | `curl`, `macchanger`, `net-tools` (`ifconfig`); `pyrit` and `cowpatty` for extra handshake verification |
 
 Example:
 
@@ -263,7 +263,7 @@ The launcher:
 │ Adapter  wlan0                                                               │
 │ Interface mode  Managed                                                      │
 │    1  Start monitor mode                                                     │
-│    2  Start or stop network scan                                             │
+│    2  Start network scan (Ctrl+C stops)                                      │
 │    3  Select target network                                                  │
 │    4  Attack techniques                                                      │
 │    5  Tools                                                                  │

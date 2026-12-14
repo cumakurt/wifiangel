@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import shlex
+import subprocess
 import time
 from pathlib import Path
 
 from rich import box
 from rich.live import Live
+from rich.markup import escape as escape_markup
 from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 
+from adapters.system_tools import terminate_process
 from adapters.system_tools.capabilities import collect_interface_capabilities
 from app.ui import BORDER_STYLE, render_menu_panel
-from attacks.hashcat_jobs import HashcatJobStore
+from attacks.hashcat_jobs import CorruptJobStoreError, HashcatJobStore
+from attacks.parsers import parse_hashcat_show_passwords
 from config import HANDSHAKE_DIR, TMP_DIR
 from wifi.artifacts import best_artifacts_by_identity, index_capture_artifacts
 from wifi.advanced_tools import (
@@ -165,6 +169,8 @@ def run_hashcat_job_manager(app) -> None:
                 ("3", "List jobs"),
                 ("4", "Show command and restore argv"),
                 ("5", "Update job status"),
+                ("6", "Run queued job"),
+                ("7", "Resume job from session (--restore)"),
                 ("0", "Back"),
             ],
         )
@@ -190,6 +196,17 @@ def run_hashcat_job_manager(app) -> None:
                 status = Prompt.ask("New status", choices=["queued", "running", "paused", "complete", "failed"], default=job.status)
                 store.update_status(job.job_id, status)
                 app.console.print("[success]Status updated.[/]")
+        elif choice == "6":
+            job = _select_job(
+                app,
+                [item for item in store.list_jobs() if item.status in {"queued", "paused"}],
+            )
+            if job:
+                run_hashcat_job(app, store, job)
+        elif choice == "7":
+            job = _select_job(app, [item for item in store.list_jobs() if item.status == "paused"])
+            if job:
+                run_hashcat_job(app, store, job, restore=True)
 
 
 def run_pmf_wpa3_detector(app) -> None:
@@ -302,7 +319,7 @@ def run_rf_environment_profiler(app) -> None:
     table.add_column("APs", style="yellow", justify="right")
     table.add_column("Avg dBm", style="green", justify="right")
     table.add_column("Overlap", style="magenta", justify="right")
-    table.add_column("Noise", style="white", justify="right")
+    table.add_column("Count pressure", style="white", justify="right")
     table.add_column("Interference", style="red")
     for item in sorted(report.channels, key=lambda row: row.channel):
         table.add_row(
@@ -314,6 +331,9 @@ def run_rf_environment_profiler(app) -> None:
             item.interference,
         )
     app.console.print(table)
+    app.console.print(
+        "[meta]Pressure is derived from observed AP/station counts, not a measured noise floor.[/]"
+    )
     if report.best_attack_channels:
         app.console.print(f"[success]Best channels for targeting:[/] {', '.join(str(ch) for ch in report.best_attack_channels)}")
 
@@ -502,16 +522,22 @@ def _create_hashcat_job(app, store: HashcatJobStore, *, attack_mode: int) -> Non
     mode = IntPrompt.ask("Hashcat mode", default=22000)
     workload = IntPrompt.ask("Workload profile", default=3)
     potfile_disable = Confirm.ask("Disable potfile for this job?", default=False)
-    job = store.create_job(
-        hash_file=hash_file,
-        wordlist=wordlist,
-        mode=mode,
-        workload=workload,
-        potfile_disable=potfile_disable,
-        attack_mode=attack_mode,
-        rules=rules,
-        mask=mask,
-    )
+    try:
+        job = store.create_job(
+            hash_file=hash_file,
+            wordlist=wordlist,
+            mode=mode,
+            workload=workload,
+            potfile_disable=potfile_disable,
+            attack_mode=attack_mode,
+            rules=rules,
+            mask=mask,
+        )
+    except CorruptJobStoreError as exc:
+        app.console.print(f"[bold red]{exc}[/]")
+        app.console.print("[warning]Repair or move the job store before queueing new work.[/]")
+        app.logger.error("Hashcat job store is corrupt: %s", exc)
+        return
     app.console.print(f"[success]Job ready:[/] {job.job_id}")
     app.console.print(_format_command(job.command()))
 
@@ -566,3 +592,117 @@ def _select_job(app, jobs):
 
 def _format_command(command: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in command)
+
+
+def _job_elapsed_text(started: float) -> str:
+    elapsed = int(time.time() - started)
+    hours, remainder = divmod(elapsed, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def _job_target_macs(hash_file: str) -> set[str]:
+    """Access point MACs present in a 22000/16800 hash file (lowercase hex)."""
+    try:
+        with open(hash_file, "r", encoding="utf-8", errors="ignore") as handle:
+            fields = [line.strip().split("*") for line in handle]
+    except OSError:
+        return set()
+    macs: set[str] = set()
+    for parts in fields:
+        if len(parts) >= 4 and parts[0] == "WPA":
+            macs.add(parts[3].lower())
+    return macs
+
+
+def _show_cracked_passphrase(app, job) -> str:
+    """Read the potfile for this job's own hashes; bounded and read-only."""
+    if not job.hash_file or not Path(job.hash_file).is_file():
+        return ""
+    try:
+        result = app.command_runner.run(
+            ["hashcat", "--show", "-m", str(job.mode), job.hash_file],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        app.logger.warning("Could not read hashcat potfile: %s", exc)
+        return ""
+    if not getattr(result, "ok", False):
+        return ""
+    target_macs = _job_target_macs(job.hash_file)
+    rows = parse_hashcat_show_passwords(result.stdout or "")
+    for hash_part, password in rows:
+        if not target_macs or any(mac in hash_part.lower() for mac in target_macs):
+            return password
+    return ""
+
+
+def run_hashcat_job(app, store: HashcatJobStore, job, *, restore: bool = False) -> None:
+    """Execute a queued job (or its --restore argv) without blocking the UI thread."""
+    if app.command_runner.which("hashcat") is None:
+        app.console.print("[bold red]hashcat is not installed.[/]")
+        return
+    command = job.restore_command() if restore else job.command()
+    if not Path(job.hash_file).is_file() and not restore:
+        app.console.print(f"[bold red]Hash file is missing: {job.hash_file}[/]")
+        return
+    app.console.print(f"[bold blue]Starting hashcat:[/] {_format_command(command)}")
+    try:
+        process = app.command_runner.popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        app.console.print(f"[bold red]Could not start hashcat: {exc}[/]")
+        app.logger.error("Hashcat job start failed: %s", exc)
+        return
+    if process is None:
+        app.console.print("[warning]hashcat was not started (dry run).[/]")
+        return
+
+    store.update_status(job.job_id, "running")
+    started = time.time()
+    interrupted = False
+    try:
+        with Live(console=app.console, refresh_per_second=2) as live:
+            while process.poll() is None:
+                live.update(
+                    Panel(
+                        f"Job {job.job_id} · elapsed {_job_elapsed_text(started)}\n"
+                        "[dim]Press Ctrl+C to pause. Resume later with --restore.[/]",
+                        title="[bold blue]Hashcat[/]",
+                        border_style=BORDER_STYLE,
+                        box=box.MINIMAL,
+                    )
+                )
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        interrupted = True
+        app.console.print("\n[bold yellow]Hashcat interrupted; job marked paused.[/]")
+
+    if process.poll() is None:
+        terminate_process(process)
+    try:
+        returncode = process.wait(timeout=5)
+    except (subprocess.TimeoutExpired, OSError):
+        returncode = None
+
+    if interrupted:
+        store.update_status(job.job_id, "paused")
+        app.console.print(f"[warning]Job {job.job_id} paused after {_job_elapsed_text(started)}.[/]")
+        return
+
+    status = "complete" if returncode == 0 else "failed"
+    store.update_status(job.job_id, status)
+    passphrase = _show_cracked_passphrase(app, job)
+    if passphrase:
+        app.console.print(f"[success]Passphrase recovered:[/] [warning]{escape_markup(passphrase)}[/]")
+    elif returncode == 0:
+        app.console.print(f"[success]Job {job.job_id} finished with no match in the wordlist.[/]")
+    else:
+        app.console.print(f"[bold red]Job {job.job_id} failed (exit {returncode}).[/]")
+    app.logger.info("Hashcat job %s finished with status %s", job.job_id, status)
+

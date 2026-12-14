@@ -19,7 +19,7 @@ _MENU_LABELS = {
     MODULE_PMKID: "Attack 3: PMKID capture",
     MODULE_WPS: "Attack 6: WPS",
     MODULE_EVIL_TWIN: "Attack 7: Evil Twin lab",
-    MODULE_ENTERPRISE: "Tools 17: Technical intelligence (802.1X)",
+    MODULE_ENTERPRISE: "Attack 10: EAP lab AP (802.1X)",
     MODULE_OBSERVE: "Tools 7: Security audit",
 }
 

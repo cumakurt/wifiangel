@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 from adapters.system_tools.capabilities import parse_iw_list_capabilities
-from attacks.hashcat_jobs import HashcatJobStore
+from attacks.hashcat_jobs import CorruptJobStoreError, HashcatJobStore
 from wifi.artifacts import best_artifacts_by_identity, index_capture_artifacts
 from wifi.capture_quality import analyze_capture_quality, parse_eapol_key_frame
 from wifi.channel_hopper import build_adaptive_channel_plan
@@ -157,7 +157,7 @@ class TechnicalIntelligenceTests(unittest.TestCase):
             self.assertIn("?d?d?d?d", mask_job.command())
             self.assertEqual(mask_job.restore_command()[-1], "--restore")
 
-    def test_hashcat_job_store_survives_corrupt_json(self):
+    def test_hashcat_job_store_refuses_to_overwrite_corrupt_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             store = HashcatJobStore(root / "jobs.json")
@@ -167,11 +167,9 @@ class TechnicalIntelligenceTests(unittest.TestCase):
             wordlist = root / "words.txt"
             hash_file.write_text("hash", encoding="utf-8")
             wordlist.write_text("password123\n", encoding="utf-8")
-            job = store.create_job(hash_file=hash_file, wordlist=wordlist, mode=22000)
-            self.assertEqual(len(store.list_jobs()), 1)
-            self.assertEqual(store.list_jobs()[0].job_id, job.job_id)
-            raw = store.path.read_text(encoding="utf-8")
-            self.assertTrue(raw.strip().startswith("["))
+            with self.assertRaises(CorruptJobStoreError):
+                store.create_job(hash_file=hash_file, wordlist=wordlist, mode=22000)
+            self.assertEqual(store.path.read_text(encoding="utf-8"), "{not-json")
 
     def test_interface_capability_parser(self):
         output = """

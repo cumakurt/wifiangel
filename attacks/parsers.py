@@ -107,6 +107,25 @@ def _extract_hashcat_line_password(line: str) -> str:
     return ""
 
 
+def parse_hashcat_show_passwords(output: str) -> list[tuple[str, str]]:
+    """Return (hash, password) pairs from ``hashcat --show`` output.
+
+    ``--show`` prints ``<hash>:<password>``. PMKID/EAPOL hashes (22000/16800)
+    use ``*`` as their field separator, so the first colon separates the hash
+    from the secret and any colons inside the password are preserved.
+    """
+    rows: list[tuple[str, str]] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped or ":" not in stripped:
+            continue
+        hash_part, _, password = stripped.partition(":")
+        password = password.strip()
+        if is_valid_wifi_password(password):
+            rows.append((hash_part.strip(), password))
+    return rows
+
+
 def is_valid_wifi_password(password: str) -> bool:
     if not password or len(password) < 8 or len(password) > 63:
         return False
