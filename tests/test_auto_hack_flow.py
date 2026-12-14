@@ -108,6 +108,8 @@ class AutoHackFlowTests(unittest.TestCase):
                 )
 
             self.assertEqual(result["password"], "labpass1")
+            report = (session_dir / "auto_hack_report.txt").read_text(encoding="utf-8")
+            self.assertIn("Passphrase: labpass1", report)
             self.assertIn("[green]Captured", result["handshake_status"])
             self.assertTrue(any("Passphrase recovered" in msg for msg in app.logger.messages))
             self.assertFalse(any("labpass1" in msg for msg in app.logger.messages))

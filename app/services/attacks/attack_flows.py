@@ -14,6 +14,7 @@ import time
 from rich import box
 from rich.live import Live
 from rich.prompt import Prompt
+from rich.markup import escape as escape_markup
 from rich.table import Table
 
 from adapters.system_tools import terminate_process
@@ -197,17 +198,11 @@ def run_wps_attack(app) -> None:
                     table = Table(show_header=True, header_style="bold magenta", box=box.MINIMAL, border_style=BORDER_STYLE)
                     table.add_column("Network", style="cyan")
                     table.add_column("Status", style="yellow")
-                    table.add_row(network["ssid"], output.strip())
+                    if "WPS PIN:" in output or "WPA PSK:" in output:
+                        app.console.print("[warning]Sensitive result masked.[/]")
+                        break
+                    table.add_row(network["ssid"], "Running")
                     live.update(table)
-
-                    if "WPS PIN:" in output:
-                        pin = output.split("WPS PIN:")[1].strip()
-                        app.console.print(f"\n[success]WPS PIN found: {pin}[/]")
-                        break
-                    if "WPA PSK:" in output:
-                        password = output.split("WPA PSK:")[1].strip()
-                        app.console.print(f"\n[success]WPA password found: {password}[/]")
-                        break
 
     except FileNotFoundError:
         app.console.print("[bold red]reaver is not installed. Install it with: sudo apt install reaver[/]")
@@ -724,7 +719,7 @@ def run_dictionary_attack(app) -> None:
 
         if password_found and current_key and len(current_key) >= 8 and len(current_key) <= 63:
             status = "[success]CRACKED[/]"
-            password_display = f"[bold red]{current_key}[/]"
+            password_display = f"[warning]{escape_markup(current_key)}[/]"
         else:
             status = "[error]FAILED[/]"
             password_display = "[dim]Not Found[/dim]"

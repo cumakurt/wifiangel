@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import List, Optional
-
 
 DOWNLOAD_TEST_BYTES = 100_000_000
 UPLOAD_TEST_BYTES = 500_000
 DEFAULT_PING_HOST = "8.8.8.8"
 DOWNLOAD_URL_TEMPLATE = "https://speed.cloudflare.com/__down?bytes={bytes}"
-UPLOAD_URL = "https://tmpfiles.org/api/v1/upload"
+UPLOAD_URL = "https://speed.cloudflare.com/__up"
 
 
 @dataclass(frozen=True)
@@ -38,68 +38,57 @@ def ping_command(
     return command
 
 
-def curl_download_command(byte_count: int = DOWNLOAD_TEST_BYTES) -> List[str]:
+def _curl(direction: str) -> List[str]:
     return [
         "curl",
-        "-s",
-        "-o",
-        "/dev/null",
-        DOWNLOAD_URL_TEMPLATE.format(bytes=byte_count),
-    ]
-
-
-def curl_upload_command(file_path: str, url: str = UPLOAD_URL) -> List[str]:
-    return [
-        "curl",
-        "-s",
+        "-q",
+        "--fail",
+        "--silent",
+        "--show-error",
         "--connect-timeout",
-        "3",
-        "--max-time",
         "5",
-        "-F",
-        f"file=@{file_path}",
-        url,
+        "--max-time",
+        "40",
+        "--output",
+        "/dev/null",
+        "--write-out",
+        "%{http_code} %{size_" + direction + "} %{time_total}",
     ]
 
 
-def bytes_to_mbytes_per_second(byte_count: int, elapsed_seconds: float) -> float:
-    if elapsed_seconds <= 0 or byte_count <= 0:
-        return 0.0
-    return byte_count / elapsed_seconds / (1024 * 1024)
+def curl_download_command(byte_count: int = DOWNLOAD_TEST_BYTES) -> List[str]:
+    return [*_curl("download"), DOWNLOAD_URL_TEMPLATE.format(bytes=byte_count)]
 
 
-def estimate_upload_mbytes_per_second(
-    byte_count: int,
-    elapsed_seconds: float,
-    *,
-    multiplier: float = 2.5,
-) -> float:
-    return bytes_to_mbytes_per_second(byte_count, elapsed_seconds) * multiplier
+def curl_upload_command(url: str = UPLOAD_URL) -> List[str]:
+    return [*_curl("upload"), "--data-binary", "@-", url]
 
 
-def fallback_upload_mbytes_per_second(
-    download_mbytes_per_second: float,
-    *,
-    ratio: float = 0.3,
-    default_mbytes_per_second: float = 1.5,
-) -> float:
-    if download_mbytes_per_second > 0:
-        return download_mbytes_per_second * ratio
-    return default_mbytes_per_second
-
-
-def mbytes_to_mbits(mbytes_per_second: float) -> float:
-    return max(mbytes_per_second, 0.0) * 8
+def measured_mbps(result, expected: int) -> float | None:
+    """Accept complete transfers only. Include setup and server response time."""
+    if not result.ok or expected <= 0 or not isinstance(result.stdout, str):
+        return None
+    try:
+        status, count, elapsed = result.stdout.split()
+        seconds = float(elapsed)
+        if not 200 <= int(status) < 300 or int(count) != expected or not isfinite(seconds) or seconds <= 0:
+            return None
+        rate = expected * 8 / seconds / 1_000_000
+        return rate if isfinite(rate) else None
+    except (ValueError, TypeError):
+        return None
 
 
 def parse_ping_stats(output: str) -> Optional[PingStats]:
+    if not isinstance(output, str):
+        return None
     for line in output.splitlines():
         if "min/avg/max" not in line or "=" not in line:
             continue
 
         stats = line.split("=", 1)[1].replace("ms", "").strip()
-        parts = [part.strip() for part in stats.split("/") if part.strip()]
-        if len(parts) < 3:
+        parts = [part.strip() for part in stats.split("/")]
+        if len(parts) not in (3, 4):
             return None
 
         try:
@@ -107,6 +96,10 @@ def parse_ping_stats(output: str) -> Optional[PingStats]:
         except ValueError:
             return None
 
+        if not all(isfinite(value) and value >= 0 for value in values):
+            return None
+        if not values[0] <= values[1] <= values[2]:
+            return None
         deviation = values[3] if len(values) > 3 else None
         return PingStats(
             raw="/".join(parts),
@@ -150,25 +143,21 @@ def upload_speed_rating(mbps: float) -> str:
 
 
 def build_speed_recommendations(
-    download_mbps: float,
-    upload_mbps: float,
+    download_mbps: float | None,
+    upload_mbps: float | None,
     ping_average_ms: Optional[float],
 ) -> List[str]:
     recommendations = []
 
-    if download_mbps < 10:
-        recommendations.append(
-            "Your download speed is slow. This may impact streaming and browsing."
-        )
+    if download_mbps is not None and download_mbps < 10:
+        recommendations.append("Your download speed is slow. This may impact streaming and browsing.")
 
-    if upload_mbps < 3:
+    if upload_mbps is not None and upload_mbps < 3:
         recommendations.append(
             "Your upload speed is slow. This may impact video conferencing and file uploads."
         )
 
     if ping_average_ms is not None and ping_average_ms > 100:
-        recommendations.append(
-            "Your ping is high. This may cause lag in online gaming and video calls."
-        )
+        recommendations.append("Your ping is high. This may cause lag in online gaming and video calls.")
 
     return recommendations

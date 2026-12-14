@@ -10,7 +10,6 @@ import socket
 import subprocess
 import threading
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +24,6 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
 from rich.text import Text
-from scapy.all import ARP, Ether, srp
 
 from adapters.system_tools import (
     arp_lookup_command,
@@ -273,62 +271,30 @@ arp.spoof on"""
     app.console.print("\n[bold green]Man in the Middle Assessment Setup[/]")
     app.console.print(f"[bold cyan]Preparing assessment on {target_desc} via {selected_iface}...[/]")
     original_ip_forward = None
-    app._mitm_out_iface = selected_iface
     try:
         with open("/proc/sys/net/ipv4/ip_forward", "r") as f:
             original_ip_forward = f.read().strip()
         app.console.print("[bold blue]Enabling IP forwarding...[/]")
         subprocess.run(["sysctl", "-w", "net.ipv4.ip_forward=1"], stdout=subprocess.DEVNULL)
         app.console.print("[bold blue]Setting up traffic forwarding rules...[/]")
+        app._mitm_out_iface = selected_iface
         apply_mitm_nat(out_iface=selected_iface)
-        app.console.print("[bold blue]Stopping any running BetterCAP instances...[/]")
-        subprocess.run(["pkill", "-x", "bettercap"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with open(traffic_log, "w") as f:
             f.write(f"# Traffic log started at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
             f.write(f"# Interface: {selected_iface}, IP: {selected_ip}, Gateway: {selected_gateway}\n\n")
         app.console.print("[bold green]Starting BetterCAP and preparing assessment environment...[/]")
-        bettercap_stdout_file = open(os.path.join(log_dir, "bettercap_stdout.log"), "w")
-        bettercap_stderr_file = open(os.path.join(log_dir, "bettercap_stderr.log"), "w")
         bettercap_process = subprocess.Popen(
             bettercap_command(selected_iface, str(bettercap_script)),
-            stdout=bettercap_stdout_file,
-            stderr=bettercap_stderr_file,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             universal_newlines=True,
         )
         time.sleep(3)
         if bettercap_process.poll() is not None:
-            app.console.print("[bold red]BetterCAP failed to start! Please check log files.[/]")
-            if "bettercap_stdout_file" in locals() and not bettercap_stdout_file.closed:
-                bettercap_stdout_file.close()
-            if "bettercap_stderr_file" in locals() and not bettercap_stderr_file.closed:
-                bettercap_stderr_file.close()
-            app._restore_settings(original_ip_forward, None)
+            app.console.print("[bold red]Session failed to start. Raw output is disabled for privacy.[/]")
             return
 
         app.console.print("\n[bold white on red]Ctrl+C stops the MITM session when you are done.[/]")
-
-        def _mitm_simplify_traffic_line(raw: str) -> tuple[str, str, str]:
-            s = (raw or "").strip()
-            if not s:
-                return ("--", "—", "")
-            ts = "--"
-            m_ts = re.match(r"^\[(\d{1,2}:\d{2}:\d{2})\]\s*", s)
-            if m_ts:
-                ts = m_ts.group(1)
-                s = s[m_ts.end():].strip()
-            tag = "·"
-            m_mod = re.search(r"\[net\.sniff\.(\w+)\]", s, re.I)
-            if m_mod:
-                tag = m_mod.group(1).upper()
-                s = re.sub(r"\s*\[net\.sniff\.\w+\]\s*", " ", s, count=1).strip()
-            if tag == "·":
-                m_svc = re.search(r"\b(https?\.proxy|http\.proxy|any\.proxy|net\.recon|arp\.spoof|dns\.spoof)\b", s, re.I)
-                if m_svc:
-                    tag = m_svc.group(1).replace(".", " ").upper()[:14]
-            s = re.sub(r"\s+", " ", s)
-            if len(s) > 88:
-                s = s[:87] + "…"
-            return (ts, tag, s)
 
         layout = Layout(name="root")
         layout.split_column(Layout(name="header", size=4), Layout(name="body", ratio=1), Layout(name="footer", size=1))
@@ -340,13 +306,6 @@ arp.spoof on"""
         def update_traffic_log(data):
             try:
                 with open(traffic_log, "a") as f:
-                    f.write(f"{datetime.now().strftime('%H:%M:%S')} - {redact_sensitive_text(data)}\n")
-            except Exception:
-                pass
-
-        def update_findings_log(data):
-            try:
-                with open(findings_log, "a") as f:
                     f.write(f"{datetime.now().strftime('%H:%M:%S')} - {redact_sensitive_text(data)}\n")
             except Exception:
                 pass
@@ -384,27 +343,8 @@ arp.spoof on"""
                                         pass
                                     attack_stats["clients"][ip] = {"mac": mac, "first_seen": datetime.now(), "hostname": hostname}
                                     update_traffic_log(f"New client detected: {ip} ({mac}) - {hostname}")
-                        patterns = ["password", "passwd", "pwd", "auth", "secret", "token", "authorization", "cookie", "api_key"]
-                        try:
-                            with open(os.path.join(log_dir, "bettercap_stdout.log"), "r") as f:
-                                lines = f.readlines()
-                                if lines:
-                                    for line in lines[-50:]:
-                                        redacted_line = redact_sensitive_text(line.strip())
-                                        if any(pattern in line.lower() for pattern in ["http", "tcp", "udp", "dns"]):
-                                            if redacted_line not in attack_stats["last_traffic"]:
-                                                attack_stats["last_traffic"].append(redacted_line)
-                                                update_traffic_log(redacted_line)
-                                        if any(pattern in line.lower() for pattern in patterns):
-                                            if redacted_line not in attack_stats["sensitive_matches"]:
-                                                attack_stats["sensitive_matches"].append(redacted_line)
-                                                update_findings_log(redacted_line)
-                                    attack_stats["last_traffic"] = attack_stats["last_traffic"][-15:]
-                                    attack_stats["sensitive_matches"] = attack_stats["sensitive_matches"][-15:]
-                        except Exception:
-                            pass
-                    except Exception:
-                        pass
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        app.logger.warning("Local statistics unavailable: %s", exc)
 
                     header = Panel(
                         Group(
@@ -434,34 +374,8 @@ arp.spoof on"""
                     session_tbl.add_row("ARP clients", f"{len(attack_stats['clients']):,}")
                     session_tbl.add_row("Mode", "[dim]ARP spoof · sniff[/]")
                     layout["session"].update(Panel(session_tbl, title="[bold]Session[/]", border_style=BORDER_STYLE, box=box.ROUNDED, padding=(0, 1)))
-                    traffic_table = Table(box=box.MINIMAL, border_style=BORDER_STYLE, show_header=True, header_style="bold dim", pad_edge=False, expand=True)
-                    traffic_table.add_column("#", style="dim", justify="right", width=3)
-                    traffic_table.add_column("Time", style="dim", width=8, no_wrap=True)
-                    traffic_table.add_column("Tag", style="cyan", width=8, no_wrap=True, overflow="ellipsis")
-                    traffic_table.add_column("Event", style="green")
-                    if attack_stats["last_traffic"]:
-                        for i, line in enumerate(attack_stats["last_traffic"][-12:]):
-                            t, tag, detail = _mitm_simplify_traffic_line(line)
-                            traffic_table.add_row(str(i + 1), t, tag, detail or "[dim]—[/]")
-                    else:
-                        traffic_table.add_row("", "", "", "[dim]Waiting for traffic…[/]")
-                    layout["network_traffic"].update(
-                        Panel(traffic_table, title="[bold]Live traffic[/]", subtitle="[dim]BetterCAP / sniff[/]", border_style=BORDER_STYLE, box=box.ROUNDED, padding=(0, 1))
-                    )
-                    sens_tbl = Table(box=box.MINIMAL, border_style=BORDER_STYLE, show_header=True, header_style="bold dim", pad_edge=False, expand=True)
-                    sens_tbl.add_column("#", style="dim", width=3, justify="right")
-                    sens_tbl.add_column("Match", style="red")
-                    if attack_stats["sensitive_matches"]:
-                        for i, line in enumerate(attack_stats["sensitive_matches"][-8:]):
-                            s = re.sub(r"\s+", " ", line.strip())
-                            if len(s) > 96:
-                                s = s[:95] + "…"
-                            sens_tbl.add_row(str(i + 1), s)
-                    else:
-                        sens_tbl.add_row("", "[dim]No pattern hits yet (password, token, auth…)[/]")
-                    layout["redacted_findings"].update(
-                        Panel(sens_tbl, title="[bold red]Redacted findings[/]", border_style="red", box=box.ROUNDED, padding=(0, 1))
-                    )
+                    layout["network_traffic"].update(Panel("Raw output is disabled for privacy.", title="Privacy"))
+                    layout["redacted_findings"].update(Panel("No message contents are stored.",title="Data retention"))
                     clients_table = Table(show_header=True, box=box.MINIMAL, border_style=BORDER_STYLE, header_style="bold dim", pad_edge=False, expand=True)
                     clients_table.add_column("IP", style="cyan", min_width=14, no_wrap=True, overflow="ignore")
                     clients_table.add_column("MAC", style="dim", min_width=17, no_wrap=True, overflow="ignore")
@@ -491,24 +405,15 @@ arp.spoof on"""
             except KeyboardInterrupt:
                 app.console.print("\n[bold yellow]MITM assessment stopped by user.[/]")
             finally:
-                if "bettercap_stdout_file" in locals() and not bettercap_stdout_file.closed:
-                    bettercap_stdout_file.close()
-                if "bettercap_stderr_file" in locals() and not bettercap_stderr_file.closed:
-                    bettercap_stderr_file.close()
-                app._restore_settings(original_ip_forward, None, bettercap_process)
-                app.console.print(f"\n[bold green]Assessment completed. All logs saved to {log_dir}[/]")
-                if attack_stats["sensitive_matches"]:
-                    app.console.print("\n[bold red]Redacted Findings Summary:[/]")
-                    for data in attack_stats["sensitive_matches"][-5:]:
-                        app.console.print(f"[red]{redact_sensitive_text(data)}[/]")
                 app.console.print("\n[bold green]Traffic Summary:[/]")
                 app.console.print(f"Total Packets: {attack_stats['packets']:,}")
                 app.console.print(f"Total Data: {app._format_bytes(attack_stats['bytes'])}")
                 app.console.print(f"Unique Clients: {len(attack_stats['clients']):,}")
     except Exception as exc:
         app.console.print(f"\n[bold red]Error during MITM assessment: {str(exc)}[/]")
-        traceback.print_exc()
-        if "original_ip_forward" in locals():
+        app.logger.error("Assessment interrupted: %s", type(exc).__name__)
+    finally:
+        if getattr(app, "_mitm_out_iface", None) or original_ip_forward is not None:
             app._restore_settings(
                 original_ip_forward,
                 None,
@@ -531,35 +436,37 @@ def restore_settings(app, original_ip_forward, original_iptables=None, bettercap
                 bettercap_process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 bettercap_process.kill()
+                bettercap_process.wait(timeout=2)
             app.console.print("[green]BetterCAP stopped[/]")
-        except Exception:
-            app.console.print("[yellow]Failed to stop BetterCAP gracefully[/]")
-
-    app.command_runner.run(
-        ["pkill", "-9", "-x", "bettercap"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+        except (OSError, subprocess.SubprocessError, RuntimeError, KeyboardInterrupt) as exc:
+            app._recovery_failed = True
+            app.logger.error("Session process shutdown failed: %s", exc)
+            app.console.print("[warning]Session process shutdown failed.[/]")
 
     if original_ip_forward is not None:
         try:
             app.command_runner.run(
-                ["sysctl", f"net.ipv4.ip_forward={original_ip_forward}"],
+                ["sysctl", f"net.ipv4.ip_forward={original_ip_forward}"], check=True, timeout=5,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             app.console.print("[green]IP forwarding restored[/]")
-        except Exception:
-            app.console.print("[red]Failed to restore IP forwarding[/]")
+        except (OSError, subprocess.SubprocessError, RuntimeError, KeyboardInterrupt) as exc:
+            app._recovery_failed = True
+            app.logger.error("Forwarding restoration failed: %s", exc)
+            app.console.print("[error]Failed to restore IP forwarding[/]")
 
     out_iface = getattr(app, "_mitm_out_iface", None)
     try:
+        if not out_iface:
+            return
         remove_mitm_nat(out_iface=out_iface)
         app.console.print("[green]Scoped MITM NAT rules removed[/]")
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         app.logger.error(f"Failed to remove scoped MITM NAT rules: {exc}")
         app.console.print("[red]Failed to remove scoped MITM NAT rules[/]")
-    app._mitm_out_iface = None
+    else:
+        app._mitm_out_iface = None
 
 
 def format_bytes(bytes_value):
@@ -576,6 +483,8 @@ def format_bytes(bytes_value):
 
 def get_mac(app, ip, interface):
     """Get MAC address of any device on the same network."""
+
+    from scapy.all import ARP, Ether, srp
 
     def read_arp_cache():
         try:
@@ -620,14 +529,6 @@ def get_mac(app, ip, interface):
 def start_bettercap(app, interface, target_ip, gateway, script_path=None):
     """Start BetterCAP for MITM assessments with error handling."""
     try:
-        app.console.print("[bold yellow]Stopping any running BetterCAP instances...[/]")
-        app.command_runner.run(
-            ["pkill", "-9", "-x", "bettercap"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        time.sleep(3)
-
         cmd = bettercap_command(interface, script_path)
         app.console.print(f"[bold blue]Starting BetterCAP with command: {' '.join(cmd)}[/]")
         process = app.command_runner.popen(

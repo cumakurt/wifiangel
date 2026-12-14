@@ -1,44 +1,82 @@
-"""Application lifecycle services."""
+"""Clean up only resources changed by this session."""
 
 from __future__ import annotations
 
+import subprocess
 import sys
-import time
 
 from cleanup import remove_evil_twin_nat, remove_mitm_nat
 
-_SCAN_TEARDOWN_SECONDS = 1.5
+
+def stop_scan(app) -> bool:
+    app.scanning = False
+    worker = getattr(app, "scan_thread", None)
+    if worker is not None:
+        worker.join(timeout=6)
+        if worker.is_alive():
+            app.console.print("[error]Background work is still stopping. Please wait.[/]")
+            return False
+        app.scan_thread = None
+    return True
 
 
 def cleanup_and_exit(app, exit_code: int = 0) -> None:
-    """Stop scan children, drop lab NAT, restore managed mode, then exit."""
-    was_scanning = bool(getattr(app, "scanning", False))
-    app.scanning = False
-    app.console.print("[bold yellow]Performing cleanup...[/]")
-    app.logger.info("Cleanup process started")
-
-    if was_scanning:
-        time.sleep(_SCAN_TEARDOWN_SECONDS)
-
+    previous = getattr(app, "_cleanup_exit_code", None)
+    if isinstance(previous, int):
+        sys.exit(int(previous or exit_code))
+    problems = []
+    if getattr(app, "_recovery_failed", False):
+        problems.append("earlier recovery error")
     try:
-        remove_evil_twin_nat()
-    except Exception as exc:
-        app.logger.error(f"Error removing Evil Twin NAT during exit: {exc}")
+        if not stop_scan(app):
+            problems.append("background work")
+    except (RuntimeError, OSError, KeyboardInterrupt) as exc:
+        problems.append("background work")
+        app.logger.error("Background shutdown failed: %s", exc)
 
+    def attempt(name, action, *, retry=False):
+        for index in range(2 if retry else 1):
+            try:
+                action()
+                return True
+            except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+                if (
+                    retry
+                    and index == 0
+                    and not isinstance(exc, (KeyboardInterrupt, PermissionError, ValueError))
+                ):
+                    app.logger.warning("Retrying recovery of %s after %s", name, exc)
+                    continue
+                problems.append(name)
+                app.logger.error(f"Failed to restore {name}: {exc}")
+                return False
+
+    runner = getattr(app, "command_runner", None)
+    if runner is not None:
+        attempt("child processes", runner.close, retry=True)
+    if getattr(app, "_lab_nat_pending", False) and attempt("lab firewall", remove_evil_twin_nat):
+        app._lab_nat_pending = False
+    out = getattr(app, "_mitm_out_iface", None)
+    if out and attempt("session firewall", lambda: remove_mitm_nat(out_iface=out)):
+        app._mitm_out_iface = None
+    if getattr(app.wifi_adapter, "pending_restore", None):
+        attempt("adapter state", app.wifi_adapter.restore_session, retry=True)
+    if not problems:
+        app.logger.info("Session resources released")
+    if close := getattr(app.logger, "close", None):
+        try:
+            close()
+        except (OSError, KeyboardInterrupt):
+            problems.append("session log")
+    status = int(exit_code or bool(problems))
     try:
-        remove_mitm_nat(out_iface=getattr(app, "_mitm_out_iface", None))
-    except Exception as exc:
-        app.logger.error(f"Error removing MITM NAT during exit: {exc}")
-
-    try:
-        iface = getattr(app, "interface_name", None)
-        if iface:
-            app.interface_name = app.wifi_adapter.set_managed_mode(iface)
-            app.logger.info(f"{app.interface_name} switched to managed mode")
-        app.console.print("[bold green]Cleanup completed.[/]")
-        app.logger.info("Cleanup completed")
-    except Exception as exc:
-        app.logger.error(f"Error during cleanup: {str(exc)}")
-        app.console.print(f"[bold red]Error during cleanup: {str(exc)}[/]")
-
-    sys.exit(int(exit_code))
+        if problems:
+            app.console.print("[error]Cleanup incomplete · " + ", ".join(problems) + "[/]")
+        else:
+            app.console.print("[success]Cleanup completed.[/]")
+    except (OSError, KeyboardInterrupt):
+        status = status or 1
+    # Failed recovery stays eligible for a later explicit retry.
+    if not problems:
+        app._cleanup_exit_code = status
+    sys.exit(status)

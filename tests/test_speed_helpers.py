@@ -3,13 +3,9 @@ import unittest
 from adapters.system_tools.speed import (
     DOWNLOAD_TEST_BYTES,
     build_speed_recommendations,
-    bytes_to_mbytes_per_second,
     curl_download_command,
     curl_upload_command,
     download_speed_rating,
-    estimate_upload_mbytes_per_second,
-    fallback_upload_mbytes_per_second,
-    mbytes_to_mbits,
     parse_ping_stats,
     ping_command,
     speed_gauge_blocks,
@@ -18,15 +14,14 @@ from adapters.system_tools.speed import (
 
 
 class SpeedHelperTests(unittest.TestCase):
-    def test_speed_calculations(self):
-        self.assertEqual(bytes_to_mbytes_per_second(1024 * 1024, 2), 0.5)
-        self.assertEqual(bytes_to_mbytes_per_second(1024, 0), 0)
-        self.assertEqual(mbytes_to_mbits(2.5), 20)
+    def test_transfer_must_be_complete(self):
+        from adapters.system_tools import CommandResult
+        from adapters.system_tools.speed import measured_mbps
 
-    def test_upload_estimate_and_fallback(self):
-        self.assertEqual(estimate_upload_mbytes_per_second(1024 * 1024, 2), 1.25)
-        self.assertEqual(fallback_upload_mbytes_per_second(10), 3)
-        self.assertEqual(fallback_upload_mbytes_per_second(0), 1.5)
+        for output in ("403 1000000 1", "200 20 1", "200 1000000 0", "200 1000000 nan", "invalid"):
+            self.assertIsNone(measured_mbps(CommandResult((), 0, output), 1_000_000))
+        self.assertEqual(measured_mbps(CommandResult((), 0, "200 1000000 0.5"), 1_000_000), 16)
+        self.assertIsNone(measured_mbps(CommandResult((), 1, "200 1000000 0.5"), 1_000_000))
 
     def test_parse_ping_stats(self):
         output = "rtt min/avg/max/mdev = 12.345/23.456/34.567/0.123 ms\n"
@@ -41,6 +36,11 @@ class SpeedHelperTests(unittest.TestCase):
     def test_parse_ping_stats_returns_none_for_invalid_output(self):
         self.assertIsNone(parse_ping_stats("no packets received"))
         self.assertIsNone(parse_ping_stats("rtt min/avg/max/mdev = bad/output ms"))
+
+    def test_reject_impossible_ping_statistics(self):
+        for values in ("-1/1/2", "1/nan/3", "1/2/inf", "2/4/3", "1//2/3", "1/2/3/-4"):
+            with self.subTest(values=values):
+                self.assertIsNone(parse_ping_stats(f"rtt min/avg/max = {values} ms"))
 
     def test_gauge_blocks_are_bounded(self):
         self.assertEqual(speed_gauge_blocks(-1, 100), 0)
@@ -65,7 +65,7 @@ class SpeedHelperTests(unittest.TestCase):
         )
         self.assertEqual(ping_command(count=5, quiet=True), ["ping", "-c", "5", "-q", "8.8.8.8"])
         self.assertIn(str(DOWNLOAD_TEST_BYTES), curl_download_command()[-1])
-        self.assertEqual(curl_upload_command("/tmp/test.dat")[-2], "file=@/tmp/test.dat")
+        self.assertEqual(curl_upload_command()[-2], "@-")
 
 
 if __name__ == "__main__":

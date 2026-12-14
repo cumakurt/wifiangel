@@ -131,6 +131,7 @@ class SessionReportTests(unittest.TestCase):
             report = generate_security_report(
                 log_dir,
                 "20260506_120000",
+                masked=False,
                 lab_sessions=[
                     {
                         "kind": "handshake",

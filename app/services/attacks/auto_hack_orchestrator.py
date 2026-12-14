@@ -16,10 +16,13 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
+from rich.markup import escape as escape_markup
 from rich.text import Text
 
 from adapters.system_tools import managed_name_from_monitor
 from app.services.runtime_helpers import ensure_networks_lock
+from app.privacy import write_private, private_dir
+from reports.html import REPORT_CSS
 from config import AUTO_HACK_SESSIONS_DIR, DEFAULT_WORDLIST, ROCKYOU_WORDLIST
 from wifi.playbook import recommend_assessment
 
@@ -31,11 +34,13 @@ def run_auto_hack(app) -> None:
         app.logger.info("Automated assessment mode initiated")
         session_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         session_dir = AUTO_HACK_SESSIONS_DIR / session_timestamp
-        session_dir.mkdir(parents=True, exist_ok=True)
+        private_dir(AUTO_HACK_SESSIONS_DIR)
+        session_dir.mkdir(mode=0o700)
         app.logger.info(f"Session directory created at {session_dir}")
 
         report_file = session_dir / "auto_hack_report.txt"
-        with open(report_file, "w", encoding="utf-8") as f:
+        with open(report_file, "x", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
             f.write("WiFiAngel Automated Assessment Report\n")
             f.write(f"Session: {session_timestamp}\n")
             f.write(f"Start Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
@@ -71,6 +76,7 @@ def run_auto_hack(app) -> None:
             app.probe_ssids = ()
         app.scanning = True
         scan_thread = threading.Thread(target=app.scan_networks, daemon=True)
+        app.scan_thread = scan_thread
         scan_thread.start()
 
         scan_time = 60
@@ -318,7 +324,7 @@ def run_auto_hack(app) -> None:
                                 result["status_message"],
                                 result["handshake_status"],
                                 result["pmkid_status"],
-                                result["password"] if result["password"] else "",
+                                escape_markup(str(result["password"])) if result["password"] else "",
                             )
                         except Exception as exc:
                             app.logger.error(f"Error during automated assessment of {network['ssid']}: {str(exc)}")
@@ -414,7 +420,9 @@ def run_auto_hack(app) -> None:
             f.write("- Regular security audits should be performed to ensure continued network safety.\n")
 
         html_report_file = session_dir / "auto_hack_report.html"
-        generate_html_report(app, session_dir, attack_results, html_report_file)
+        if not generate_html_report(app, session_dir, attack_results, html_report_file):
+            app.console.print("[error]HTML export failed. Check available disk space and permissions.[/]")
+            return
         app.console.print("\n[success]Automated assessment completed. Detailed reports saved to:[/]")
         app.console.print(f"[bold cyan]  - Text Report: {report_file}[/]")
         app.console.print(f"[bold cyan]  - HTML Report: {html_report_file}[/]")
@@ -435,7 +443,7 @@ def run_auto_hack(app) -> None:
         app.current_menu = "main"
 
 
-def generate_html_report(app, session_dir, attack_results, html_report_file) -> None:
+def generate_html_report(app, session_dir, attack_results, html_report_file) -> bool:
     """Generate an HTML report with attack results."""
     try:
         total_networks = len(attack_results)
@@ -454,7 +462,7 @@ def generate_html_report(app, session_dir, attack_results, html_report_file) -> 
             ssid = escape(str(network.get("ssid", "Unknown")))
             bssid_html = escape(str(bssid))
             cipher = escape(str(network.get("cipher", "Unknown")))
-            password = escape(str(result["password"]) if result["password"] else "Not found")
+            password = escape(str(result["password"])) if result["password"] else "Not found"
             password_class = "success" if result["password"] else "warning"
             attack_results_rows += f"""<tr>
             <td>{ssid}</td>
@@ -484,20 +492,7 @@ def generate_html_report(app, session_dir, attack_results, html_report_file) -> 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>WiFiAngel Automated Assessment Report</title>
-    <style>
-        body {{ font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 1200px; margin: 0 auto; padding: 20px; }}
-        h1, h2, h3 {{ color: #2c3e50; }}
-        h1 {{ border-bottom: 2px solid #3498db; padding-bottom: 10px; }}
-        table {{ border-collapse: collapse; width: 100%; margin: 20px 0; }}
-        th, td {{ padding: 12px 15px; border: 1px solid #ddd; text-align: left; }}
-        th {{ background-color: #3498db; color: white; }}
-        tr:nth-child(even) {{ background-color: #f2f2f2; }}
-        .success {{ color: #27ae60; font-weight: bold; }}
-        .warning {{ color: #f39c12; font-weight: bold; }}
-        .error {{ color: #e74c3c; font-weight: bold; }}
-        .summary-box {{ background-color: #ecf0f1; border-left: 5px solid #3498db; padding: 15px; margin: 20px 0; }}
-        .recommendations {{ background-color: #e8f4fd; border-left: 5px solid #2980b9; padding: 15px; margin: 20px 0; }}
-    </style>
+    <style>{REPORT_CSS}</style>
 </head>
 <body>
     <h1>WiFiAngel Automated Assessment Report</h1>
@@ -543,8 +538,9 @@ def generate_html_report(app, session_dir, attack_results, html_report_file) -> 
 </body>
 </html>"""
 
-        with open(html_report_file, "w", encoding="utf-8") as f:
-            f.write(html_content)
+        write_private(html_report_file, html_content)
         app.logger.info(f"HTML report generated at {html_report_file}")
-    except Exception as exc:
-        app.logger.error(f"Error generating HTML report: {str(exc)}")
+        return True
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        app.logger.error(f"Error generating HTML report: {exc}")
+        return False

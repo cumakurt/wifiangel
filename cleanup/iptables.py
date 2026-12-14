@@ -51,19 +51,13 @@ def evil_twin_nat_setup_commands(
         commands.append(["iptables", "-I", "FORWARD", "1", "-s", lan, "-j", FILTER_CHAIN])
         commands.append(["iptables", "-I", "FORWARD", "1", "-d", lan, "-j", FILTER_CHAIN])
         if isolate_clients:
-            commands.append(
-                ["iptables", "-A", FILTER_CHAIN, "-i", ap, "-o", ap, "-j", "DROP"]
-            )
+            commands.append(["iptables", "-A", FILTER_CHAIN, "-i", ap, "-o", ap, "-j", "DROP"])
 
     if need_nat_post:
         wan = _require_iface(wan_iface)
         commands.extend(_ensure_chain_commands("nat", NAT_CHAIN))
-        commands.append(
-            ["iptables", "-t", "nat", "-I", "POSTROUTING", "1", "-s", lan, "-j", NAT_CHAIN]
-        )
-        commands.append(
-            ["iptables", "-A", FILTER_CHAIN, "-i", ap, "-o", wan, "-s", lan, "-j", "ACCEPT"]
-        )
+        commands.append(["iptables", "-t", "nat", "-I", "POSTROUTING", "1", "-s", lan, "-j", NAT_CHAIN])
+        commands.append(["iptables", "-A", FILTER_CHAIN, "-i", ap, "-o", wan, "-s", lan, "-j", "ACCEPT"])
         commands.append(
             [
                 "iptables",
@@ -83,17 +77,13 @@ def evil_twin_nat_setup_commands(
                 "ACCEPT",
             ]
         )
-        commands.append(
-            ["iptables", "-t", "nat", "-A", NAT_CHAIN, "-s", lan, "-o", wan, "-j", "MASQUERADE"]
-        )
+        commands.append(["iptables", "-t", "nat", "-A", NAT_CHAIN, "-s", lan, "-o", wan, "-j", "MASQUERADE"])
 
     if need_portal:
         dest = _require_ipv4(portal_ip)
         commands.extend(_ensure_chain_commands("nat", PRE_CHAIN))
         commands.extend(_ensure_chain_commands("filter", INPUT_CHAIN))
-        commands.append(
-            ["iptables", "-t", "nat", "-I", "PREROUTING", "1", "-s", lan, "-j", PRE_CHAIN]
-        )
+        commands.append(["iptables", "-t", "nat", "-I", "PREROUTING", "1", "-s", lan, "-j", PRE_CHAIN])
         commands.append(
             ["iptables", "-I", "INPUT", "1", "-s", lan, "-p", "tcp", "--dport", "80", "-j", INPUT_CHAIN]
         )
@@ -178,8 +168,7 @@ def remove_evil_twin_nat(
 ) -> None:
     """Remove WIFIANGEL_ET_* jumps and chains; ignore missing-chain errors."""
     runner = run or _run_iptables
-    for command in evil_twin_nat_teardown_commands(lan_cidr=lan_cidr):
-        runner(command)
+    _remove(evil_twin_nat_teardown_commands(lan_cidr=lan_cidr), runner)
 
 
 def mitm_nat_setup_commands(*, out_iface: str) -> list[Command]:
@@ -219,8 +208,22 @@ def apply_mitm_nat(*, out_iface: str, run: Optional[Runner] = None) -> None:
 
 def remove_mitm_nat(*, out_iface: Optional[str] = None, run: Optional[Runner] = None) -> None:
     runner = run or _run_iptables
-    for command in mitm_nat_teardown_commands(out_iface=out_iface):
-        runner(command)
+    _remove(mitm_nat_teardown_commands(out_iface=out_iface), runner)
+
+
+def _remove(commands, runner):
+    # Deleting an absent rule can return 1. Never ignore other failures.
+    errors = []
+    for command in commands:
+        try:
+            status = runner(command)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            errors.append(str(exc))
+            continue
+        if status != 0:
+            errors.append(status)
+    if errors:
+        raise RuntimeError(f"Firewall cleanup failed ({len(errors)} errors, first failure {errors[0]})")
 
 
 def _jump_delete_commands(lan: str) -> list[Command]:
@@ -265,9 +268,23 @@ def _run_iptables(command: Sequence[str]) -> int:
     completed = subprocess.run(
         list(command),
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        timeout=5,
         check=False,
     )
+    if completed.returncode == 1 and any(flag in command for flag in ("-D", "-X", "-F")):
+        message = (completed.stderr or b"").lower()
+        if not any(
+            fragment in message
+            for fragment in (
+                b"does a matching rule exist",
+                b"no chain/target/match",
+                b"bad rule",
+                b"no such file or directory",
+            )
+        ):
+            raise RuntimeError("Firewall change denied or failed")
+        return 0
     return int(completed.returncode)
 
 

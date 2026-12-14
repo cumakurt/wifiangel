@@ -147,17 +147,24 @@ class LabCaptivePortal:
         httpd = self._httpd
         if httpd is None:
             return
-        try:
-            httpd.shutdown()
-        except Exception:
-            pass
+        failures = []
+        thread = self._thread
+        # Calling shutdown on a server whose loop never started can hang forever.
+        if thread is not None and thread.is_alive():
+            try:
+                httpd.shutdown()
+            except (OSError, RuntimeError) as exc:
+                failures.append(f"shutdown: {exc}")
         try:
             httpd.server_close()
-        except Exception:
-            pass
-        thread = self._thread
-        if thread is not None:
+        except (OSError, RuntimeError) as exc:
+            failures.append(f"socket: {exc}")
+        if thread is not None and thread.is_alive():
             thread.join(timeout=2)
+            if thread.is_alive():
+                failures.append("worker still running")
+        if failures:
+            raise RuntimeError("Incomplete server cleanup: " + ", ".join(failures))
         self._httpd = None
         self._thread = None
 

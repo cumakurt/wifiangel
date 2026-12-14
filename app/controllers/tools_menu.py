@@ -2,72 +2,117 @@
 
 from __future__ import annotations
 
+import subprocess
+
+from rich.panel import Panel
 from rich.prompt import Prompt
+from rich.table import Table
+from rich.text import Text
 
 from app.services.system.adapter_roles import resolve_ap_interface
-from app.ui import render_menu_panel
+from app.services.system.lifecycle_service import stop_scan
+from app.ui import BORDER_STYLE, render_menu_panel
+
+# Keep established numeric shortcuts. Specialized entries live under 17.
+GROUPS = (
+    (
+        "Connection",
+        (
+            ("1", "Wi-Fi adapter", "wifi_adapter_settings"),
+            ("4", "MAC address", "mac_changer"),
+            ("9", "Bluetooth & IoT", "bluetooth_iot_scanner"),
+            ("10", "Internet speed", "speed_test"),
+        ),
+    ),
+    (
+        "Analysis",
+        (
+            ("2", "Network statistics", "show_network_stats"),
+            ("3", "Client history", "client_analysis"),
+            ("5", "Signal history", "signal_analyzer"),
+            ("6", "Channel usage", "channel_optimizer"),
+            ("7", "Security audit", "security_audit"),
+        ),
+    ),
+    (
+        "Advanced",
+        (
+            ("8", "Hidden SSIDs", "hidden_ssid_discovery"),
+            ("17", "Technical intelligence", "technical_intelligence"),
+            ("18", "Network hopper", "network_hopper"),
+            ("20", "Probe SSIDs", "probe_ssid_table"),
+        ),
+    ),
+    (
+        "Reports",
+        (
+            ("19", "Export HTML", "generate_session_report"),
+            ("21", "Session browser", "session_browser"),
+        ),
+    ),
+)
+ACTIONS = {key: method for _, group in GROUPS for key, _, method in group}
+
+
+def render_tools(console):
+    grid = Table.grid(expand=True, padding=(0, 1))
+    wide = console.width >= 56
+    grid.add_column(ratio=1)
+    if wide:
+        grid.add_column(ratio=1)
+
+    def block(title, items):
+        text = Text(title, style="heading")
+        for key, label, _ in items:
+            text.append(f"\n{key:>2}  ", style="menu.key")
+            text.append(label, style="default")
+        return text
+
+    blocks = [block(*group) for group in GROUPS]
+    if wide:
+        grid.add_row(*blocks[:2])
+        grid.add_row("", "")
+        grid.add_row(*blocks[2:])
+    else:
+        for _, items in GROUPS:
+            for number, label, _ in items:
+                grid.add_row(Text.assemble((f"{number:>2}  ", "menu.key"), label))
+    console.print(
+        Panel(
+            grid,
+            title="[title]WiFiAngel[/] · Tools",
+            title_align="left",
+            subtitle="0  Main menu",
+            subtitle_align="right",
+            padding=(0, 1),
+            border_style=BORDER_STYLE,
+            width=min(88, console.width),
+        )
+    )
 
 
 def run_tools_menu(app) -> None:
     while True:
-        render_menu_panel(
-            app.console,
-            heading="Tools",
-            items=[
-                ("1", "Wi-Fi adapter settings"),
-                ("2", "Network statistics"),
-                ("3", "Client analysis"),
-                ("4", "MAC address changer"),
-                ("5", "Signal analyzer"),
-                ("6", "Channel optimizer"),
-                ("7", "Security audit"),
-                ("8", "Hidden SSID discovery"),
-                ("9", "Bluetooth and IoT scan"),
-                ("10", "Network speed test"),
-                ("11", "RF Environment Profiler"),
-                ("12", "Handshake Validator Pro"),
-                ("13", "Wordlist Intelligence"),
-                ("14", "Capture Health Checker"),
-                ("15", "WPS Risk Analyzer"),
-                ("16", "Channel Hopper Optimizer"),
-                ("17", "Technical intelligence"),
-                ("18", "Network hopper"),
-                ("19", "Generate HTML session report"),
-                ("20", "Probe SSIDs (client PNL)"),
-                ("21", "Session browser"),
-                ("0", "Back to main menu"),
-            ],
-        )
-
-        choice = Prompt.ask("[heading]Option[/]")
-        actions = {
-            "1": app.wifi_adapter_settings,
-            "2": app.show_network_stats,
-            "3": app.client_analysis,
-            "4": app.mac_changer,
-            "5": app.signal_analyzer,
-            "6": app.channel_optimizer,
-            "7": app.security_audit,
-            "8": app.hidden_ssid_discovery,
-            "9": app.bluetooth_iot_scanner,
-            "10": app.speed_test,
-            "11": app.rf_environment_profiler,
-            "12": app.handshake_validator_pro,
-            "13": app.wordlist_intelligence,
-            "14": app.capture_health_checker,
-            "15": app.wps_risk_analyzer,
-            "16": app.channel_hopper_optimizer,
-            "17": app.technical_intelligence,
-            "18": app.network_hopper,
-            "19": app.generate_session_report,
-            "20": app.probe_ssid_table,
-            "21": app.session_browser,
-        }
+        render_tools(app.console)
+        choice = Prompt.ask("[heading]Option[/]", console=app.console).strip()
         if choice == "0":
+            app.current_menu = "main"
             return
-        action = actions.get(choice)
-        if action:
-            action()
+        if choice not in ACTIONS:
+            message = (
+                "Tools 11–16 moved to 17."
+                if choice in {"11", "12", "13", "14", "15", "16"}
+                else "Choose a listed number."
+            )
+            app.console.print(f"[warning]{message}[/]")
+            continue
+        if choice in {"1", "4", "8", "9", "17", "18"} and not stop_scan(app):
+            continue
+        try:
+            getattr(app, ACTIONS[choice])()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            app.logger.error("Tool %s failed: %s", choice, exc)
+            app.console.print("[error]Tool unavailable. See the session log for details.[/]")
 
 
 def run_wifi_adapter_settings(app) -> None:
@@ -104,3 +149,5 @@ def run_wifi_adapter_settings(app) -> None:
         action = actions.get(choice)
         if action:
             action()
+        else:
+            app.console.print("[warning]Choose a listed number.[/]")

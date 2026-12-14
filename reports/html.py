@@ -1,151 +1,231 @@
-"""HTML report generation."""
+"""Self-contained, private HTML summaries. Never embed raw process output."""
 
 from __future__ import annotations
 
 from datetime import datetime
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 from html import escape
 from pathlib import Path
-from typing import Any, Optional
 
+from app.observations import client_count, display_count, observation_rows
+from app.privacy import log_line, write_private
 from wifi.playbook import recommend_assessment
+
+REPORT_CSS = """
+:root{color-scheme:light dark;--bg:#f2f6fa;--paper:#fff;--ink:#14263b;--muted:#475b70;--edge:#d8e2ec;--accent:#00685c}
+@media(prefers-color-scheme:dark){:root{--bg:#0b1420;--paper:#122234;--ink:#edf5ff;--muted:#b1c3d8;--edge:#2c435b;--accent:#5ce0ca}}
+*{box-sizing:border-box}body{margin:auto;padding:clamp(14px,4vw,48px);max-width:1240px;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+header{border-top:5px solid var(--accent)}h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.035em;margin:.55em 0 .15em}
+h2{font-size:1.08rem;margin:0 0 1em}p,footer,small{color:var(--muted)}
+section,.summary-box,.recommendations{padding:1.1rem;background:var(--paper);border:1px solid var(--edge);border-radius:12px;margin:1rem 0;overflow:auto}
+table{border-collapse:collapse;width:100%;font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{padding:.65rem .75rem;text-align:left;border-bottom:1px solid var(--edge);overflow-wrap:anywhere;vertical-align:top}
+th,.success,strong{color:var(--accent)}th{white-space:nowrap}tr:hover{background:var(--bg)}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.7rem}
+.metrics div{background:var(--paper);border:1px solid var(--edge);border-radius:10px;padding:1rem}
+.metrics strong{display:block;font-size:1.7rem}input{border:1px solid var(--edge);border-radius:8px;background:var(--paper);color:var(--ink);padding:.65rem;width:min(100%,30rem)}
+[hidden]{display:none!important}
+.toolbar{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap;margin-top:1.4rem}
+.toolbar label{flex:auto;display:flex;align-items:center;gap:.7rem}
+.toolbar input{flex:auto;min-width:8rem;width:0;font:inherit}
+button{padding:.65rem 1rem;background:var(--accent);color:var(--paper);border:none;border-radius:8px;font:inherit;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+output{color:var(--muted);font-variant-numeric:tabular-nums}
+.scroll{overflow:auto}section h2{margin-bottom:.65rem}
+tbody tr:nth-child(even){background:var(--bg)}
+tbody tr:hover{outline:1px solid var(--accent);outline-offset:-1px}
+@media screen and (max-width:700px){
+  th,td{min-width:6rem;padding:.55rem}
+  .toolbar label{flex-basis:100%}
+  section{padding:.8rem}
+}
+@media print{
+  :root{color-scheme:light;--bg:white;--paper:white;--ink:black;--muted:#333;--accent:#111;--edge:#bbb}
+  body{padding:0}section,.scroll{overflow:visible}
+  td,th{font-size:9pt;padding:3pt;white-space:normal}
+  tr,.metrics{break-inside:avoid}h2{break-after:avoid}
+  .toolbar label,button{display:none}
+}
+"""
+
+REPORT_FILTER = """
+const field = document.getElementById('filter');
+const clear = document.getElementById('reset');
+const statusLine = document.getElementById('count');
+const rows = Array.from(document.querySelectorAll('tbody tr'), row => ({
+  row, text: Array.from(row.cells, cell => cell.textContent).join(' ').toLowerCase()
+}));
+function update() {
+  const q = field.value.trim().toLowerCase();
+  let shown = 0;
+  for (const {row, text} of rows) {
+    const match = text.includes(q);
+    if (match) shown++;
+    if (row.hidden === match) row.hidden = !match;
+  }
+  statusLine.textContent = shown ? shown + ' of ' + rows.length + ' rows' : 'No matching rows';
+  clear.disabled = !field.value;
+}
+if (rows.length) {
+  document.getElementById('toolbar').hidden = false;
+  field.addEventListener('input', update);
+  clear.addEventListener('click', () => {
+    field.value = '';
+    update();
+    field.focus();
+  });
+  update();
+}
+"""
+
+
+def _tail(path: Path, max_lines=500, max_bytes=256 * 1024):
+    try:
+        with path.open("rb") as stream:
+            start = max(0, stream.seek(0, 2) - max_bytes)
+            stream.seek(max(0, start - 1))
+            data = stream.read(max_bytes + 1)
+    except FileNotFoundError:
+        return [], False
+    if start:
+        data = data.partition(b"\n")[2]
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[-max_lines:], bool(start or len(lines) > max_lines)
+
+
+def _row(values, tag="td"):
+    cell = 'th scope="col"' if tag == "th" else tag
+    return "<tr>" + "".join(f"<{cell}>{escape(log_line(str(v)))}</{tag}>" for v in values) + "</tr>"
+
+
+def _section(title, headers, rows, note=""):
+    body = "".join(_row(row) for row in rows)
+    if not body and not note:
+        return ""
+    table = ""
+    if body:
+        table = (
+            f'<div class="scroll" tabindex="0" role="region" aria-label="{escape(title)}">'
+            f"<table><thead>{_row(headers, 'th')}</thead><tbody>{body}</tbody></table></div>"
+        )
+    return f"<section><h2>{escape(title)}</h2>{note}{table}</section>"
+
+
+def _fields(line):
+    parts = line.split("\t", 2) if "\t" in line else line.split(" - ", 2)
+    return parts if len(parts) == 3 else ("", "", line)
+
+
+def _publish_export(path: Path, content: str) -> Path:
+    """Publish a complete file without replacing an earlier export, even across processes."""
+    with TemporaryDirectory(dir=path.parent, prefix=".export-") as folder:
+        staged = Path(folder) / "complete"
+        write_private(staged, content)
+        candidate = path
+        for _ in range(8):
+            try:
+                candidate.hardlink_to(staged)
+                return candidate
+            except FileExistsError:
+                name = path.stem.removesuffix("_masked")
+                suffix = "_masked" if path.stem.endswith("_masked") else ""
+                candidate = path.with_name(f"{name}_{uuid4().hex[:12]}{suffix}.html")
+        raise FileExistsError("Could not allocate a unique report name.")
 
 
 def generate_security_report(
-    log_dir: Path,
-    timestamp: str,
-    networks: Optional[dict[str, dict]] = None,
-    lab_sessions: Optional[list[dict[str, Any]]] = None,
+    log_dir: Path, timestamp: str, networks=None, lab_sessions=None, *, masked=True
 ) -> Path:
-    report_file = log_dir / f"report_{timestamp}.html"
-
-    main_logs = _read_lines(log_dir / "main.log")
-    attack_logs = _read_lines(log_dir / "attacks.log")
-    network_logs = _read_lines(log_dir / "networks.log")
-    client_logs = _read_lines(log_dir / "clients.log")
-    playbook_section = _playbook_section(networks)
-    sessions_section = _lab_sessions_section(lab_sessions)
-
-    html_content = f"""<html>
-<head>
-    <title>WiFiAngel Security Analysis Report</title>
-    <style>
-        body {{ font-family: Arial, sans-serif; margin: 20px; }}
-        h1, h2 {{ color: #333; }}
-        .section {{ margin: 20px 0; padding: 10px; border: 1px solid #ddd; border-radius: 5px; }}
-        table {{ width: 100%; border-collapse: collapse; margin: 10px 0; }}
-        th, td {{ padding: 8px; text-align: left; border: 1px solid #ddd; }}
-        th {{ background-color: #f2f2f2; }}
-    </style>
-</head>
-<body>
-    <h1>WiFiAngel Security Analysis Report</h1>
-    <p>Report generated on: {escape(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))}</p>
-
-    {playbook_section}
-    {sessions_section}
-    {_section("Attack Summary", ("Timestamp", "Attack Type", "Details"), attack_logs)}
-    {_section("Network Activity", ("Timestamp", "Network", "Activity"), network_logs)}
-    {_section("Client Connections", ("Timestamp", "Client", "Activity"), client_logs)}
-    {_section("System Events", ("Timestamp", "Level", "Message"), main_logs)}
-</body>
-</html>
-"""
-
-    report_file.write_text(html_content, encoding="utf-8")
-    return report_file
-
-
-def _read_lines(path: Path, *, max_lines: int = 500, max_bytes: int = 256 * 1024) -> list[str]:
-    if not path.exists():
-        return []
-    data = path.read_bytes()
-    if len(data) > max_bytes:
-        data = data[-max_bytes:]
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    if len(lines) > max_lines:
-        return lines[-max_lines:]
-    return lines
-
-
-def _section(title: str, headers: tuple[str, str, str], lines: list[str]) -> str:
-    header_html = "".join(f"<th>{escape(header)}</th>" for header in headers)
-    rows = "".join(_log_row(line) for line in lines)
-    return f"""<div class="section">
-    <h2>{escape(title)}</h2>
-    <table>
-        <tr>{header_html}</tr>
-        {rows}
-    </table>
-</div>"""
-
-
-def _log_row(line: str) -> str:
-    parts = line.split(" - ", 2)
-    if len(parts) == 1:
-        cells = ("", "", parts[0])
-    elif len(parts) == 2:
-        cells = (parts[0], parts[1], "")
-    else:
-        cells = (parts[0], parts[1], parts[2])
-
-    return "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in cells) + "</tr>"
-
-
-def _playbook_section(networks: Optional[dict[str, dict[str, Any]]]) -> str:
-    if not networks:
-        return ""
+    networks = networks or {}
+    sessions = lab_sessions or []
+    if not timestamp or Path(timestamp).name != timestamp:
+        raise ValueError("Invalid report identifier")
+    path = log_dir / f"report_{timestamp}{'_masked' if masked else ''}.html"
+    sections = []
     rows = []
-    for bssid, network in networks.items():
-        playbook = recommend_assessment(network)
-        ssid = str(network.get("ssid") or "")
-        cipher = str(network.get("cipher") or "")
-        rows.append(
-            "<tr>"
-            + "".join(
-                f"<td>{escape(cell)}</td>"
-                for cell in (
-                    ssid,
-                    str(bssid),
-                    playbook.akm_label,
-                    "yes" if playbook.skip_deauth else "no",
-                    playbook.capture_mode,
-                    playbook.menu_label,
-                    playbook.reason,
-                    cipher,
+    known_clients = set()
+    incomplete = 0
+    for index, (address, network) in enumerate(observation_rows(networks), 1):
+        clients = network.get("clients")
+        if clients is None:
+            incomplete += 1
+        else:
+            known_clients.update(clients)
+        seen = client_count(network)
+        packets = display_count(network.get("data_packets"))
+        if masked:
+            rows.append((f"Network {index}", seen, packets))
+        else:
+            advice = recommend_assessment(network)
+            rows.append(
+                (
+                    network.get("ssid") or "Unnamed",
+                    address,
+                    advice.akm_label,
+                    network.get("cipher") or "Unknown",
+                    seen,
+                    packets,
+                    advice.menu_label,
                 )
             )
-            + "</tr>"
+    headers = (
+        ("Network", "Observed clients", "Network packets")
+        if masked
+        else ("Network", "BSSID", "AKM", "Security", "Observed clients", "Network packets", "Module")
+    )
+    sections.append(_section("Network summary" if masked else "Assessment playbook", headers, rows))
+    if masked:
+        sections.append(
+            _section("Lab sessions", ("Entry",), [(f"Session {i}",) for i in range(1, len(sessions) + 1)])
         )
-    headers = ("SSID", "BSSID", "AKM", "Skip deauth", "Capture", "Next module", "Reason", "Scan cipher")
-    header_html = "".join(f"<th>{escape(header)}</th>" for header in headers)
-    return f"""<div class="section">
-    <h2>Assessment playbook</h2>
-    <table>
-        <tr>{header_html}</tr>
-        {''.join(rows)}
-    </table>
-</div>"""
-
-
-def _lab_sessions_section(lab_sessions: Optional[list[dict[str, Any]]]) -> str:
-    if not lab_sessions:
-        return ""
-    rows = []
-    for item in lab_sessions:
-        rows.append(
-            "<tr>"
-            + "".join(
-                f"<td>{escape(str(item.get(key) or ''))}</td>"
-                for key in ("kind", "label", "path", "status", "hash_file", "detail")
+    else:
+        sections.append(
+            _section(
+                "Lab sessions",
+                ("Kind", "Label", "Status", "Detail"),
+                ((s.get(k, "") for k in ("kind", "label", "status", "detail")) for s in sessions),
             )
-            + "</tr>"
         )
-    headers = ("Kind", "Label", "Path", "Status", "Hash file", "Detail")
-    header_html = "".join(f"<th>{escape(header)}</th>" for header in headers)
-    return f"""<div class="section">
-    <h2>Lab sessions</h2>
-    <table>
-        <tr>{header_html}</tr>
-        {''.join(rows)}
-    </table>
-</div>"""
+        for name, title, label in (
+            ("main", "System events", "Level"),
+            ("networks", "Network activity", "Network"),
+            ("clients", "Client connections", "Client"),
+            ("attacks", "Assessment events", "Event"),
+        ):
+            lines, limited = _tail(log_dir / f"{name}.log")
+            note = (
+                f"<p>Partial history · {len(lines)} latest complete rows shown (500 rows or 256 KiB maximum).</p>"
+                if limited
+                else ""
+            )
+            sections.append(_section(title, ("Time", label, "Message"), map(_fields, lines), note))
+    metrics = (
+        ("Networks", len(rows)),
+        ("Observed clients", display_count(None if incomplete else len(known_clients))),
+        ("Attachments", len(sessions)),
+    )
+    note = ""
+    if incomplete:
+        note = (f"<p>Client counts unavailable for {incomplete} network(s). "
+                f"Distinct clients in complete records only: {len(known_clients)}.</p>")
+    cards = "".join(f"<div>{name} <strong>{n}</strong></div>" for name, n in metrics)
+    mode = (
+        "Masked summary · names, identifiers and logs omitted"
+        if masked
+        else "Private · contains local identifiers"
+    )
+    body = "".join(sections) or "<section>No session data available.</section>"
+    content = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WiFiAngel · Session report</title><style>{REPORT_CSS}</style></head>
+<body><header><h1>WiFiAngel · Session report</h1><p>{datetime.now().astimezone().isoformat(timespec="seconds")} · {mode}</p></header>
+<div class="metrics">{cards}</div>{note}
+<div id="toolbar" class="toolbar" hidden>
+<label>Filter rows <input type="search" id="filter" placeholder="Search this report"></label>
+<button type="button" id="reset">Reset</button>
+<output id="count" for="filter" aria-live="polite"></output></div>
+{body}<footer>Counts reflect saved observations. A dash means missing or invalid data. Devices may have disconnected.</footer>
+<script>{REPORT_FILTER}</script></body></html>"""
+    return _publish_export(path, content)

@@ -9,7 +9,10 @@ from adapters.system_tools import (
     parse_iwconfig_monitor_interface,
     parse_iwconfig_wireless_interfaces,
 )
-from adapters.system_tools.wifi import parse_iw_dev_info_interface_type, parse_iw_dev_monitor_interface
+from adapters.system_tools.wifi import (
+    parse_iw_dev_info_interface_type,
+    parse_iw_dev_monitor_interface,
+)
 
 
 class FakeRunner:
@@ -115,49 +118,42 @@ class WiFiAdapterParsingTests(unittest.TestCase):
         self.assertTrue(manager.is_monitor_mode("wlan0mon"))
         self.assertFalse(manager.is_monitor_mode("wlan0"))
 
+
 class WiFiAdapterManagerTests(unittest.TestCase):
-    def test_start_monitor_mode_prefers_mon_suffix_directory(self):
+    def test_refuses_to_change_unverified_or_preexisting_adapter(self):
         runner = FakeRunner()
         with tempfile.TemporaryDirectory() as tmp:
-            nb = Path(tmp)
-            (nb / "wlan0mon").mkdir()
-            (nb / "wlan0mon" / "wireless").mkdir(parents=True)
-            manager = WiFiAdapterManager(runner, sleep=lambda _: None, sys_class_net=nb)
-            interface = manager.start_monitor_mode("wlan0")
-            self.assertEqual(interface, "wlan0mon")
-            self.assertIn(("run", ("airmon-ng", "start", "wlan0")), runner.calls)
-
-    def test_start_monitor_mode_returns_other_monitor_ifname_from_iw(self):
-        iw_dev = "phy#0\n\tInterface wlxtestmon\n\t\ttype monitor\n"
-        runner = FakeRunner(outputs=[iw_dev] * 20)
-        with tempfile.TemporaryDirectory() as tmp:
-            nb = Path(tmp)
-            (nb / "wlxtestmon").mkdir()
-            (nb / "wlxtestmon" / "wireless").mkdir(parents=True)
-            manager = WiFiAdapterManager(runner, sleep=lambda _: None, sys_class_net=nb)
-            interface = manager.start_monitor_mode("wlan0")
-            self.assertEqual(interface, "wlxtestmon")
-
-    def test_start_monitor_mode_restores_network_manager_on_failure(self):
-        runner = FakeRunner()
-        with tempfile.TemporaryDirectory() as tmp:
-            nb = Path(tmp)
-            (nb / "wlan0").mkdir()
-            (nb / "wlan0" / "wireless").mkdir(parents=True)
-            manager = WiFiAdapterManager(runner, sleep=lambda _: None, sys_class_net=nb)
+            net = Path(tmp)
+            manager = WiFiAdapterManager(runner, sys_class_net=net)
             with self.assertRaises(RuntimeError):
-                manager.start_monitor_mode("wlan0")
-            self.assertIn(("run", ("systemctl", "start", "NetworkManager")), runner.calls)
+                manager.start_monitor_mode("demo")
+            (net / "demomon").mkdir()
+            with (
+                patch.object(manager, "get_interface_type", return_value="managed"),
+                self.assertRaises(RuntimeError),
+            ):
+                manager.start_monitor_mode("demo")
+            self.assertFalse(manager.pending_restore)
+            self.assertFalse(any("airmon-ng" in args for _, args in runner.calls))
 
-    def test_set_managed_mode_runs_expected_core_commands(self):
+    def test_no_host_service_restart_on_restore_failure(self):
         runner = FakeRunner()
         manager = WiFiAdapterManager(runner)
+        manager.pending_restore["demo"] = "demo"
+        with self.assertRaises(RuntimeError):
+            manager.restore_session()
+        self.assertIn("demo", manager.pending_restore)
+        self.assertFalse(any("systemctl" in args for _, args in runner.calls))
 
-        interface = manager.set_managed_mode("wlan0mon")
-
-        self.assertEqual(interface, "wlan0")
-        self.assertIn(("run", ("airmon-ng", "stop", "wlan0mon")), runner.calls)
-        self.assertIn(("run", ("iw", "wlan0", "set", "type", "managed")), runner.calls)
+    def test_restore_verified_and_idempotent(self):
+        runner = FakeRunner()
+        manager = WiFiAdapterManager(runner)
+        manager.pending_restore["demo"] = "original"
+        with patch.object(manager, "get_interface_type", side_effect=["monitor", "managed", None]):
+            manager.restore_session()
+        manager.restore_session()
+        self.assertFalse(manager.pending_restore)
+        self.assertEqual(len(runner.calls), 1)
 
     def test_missing_tools(self):
         runner = FakeRunner(missing={"hashcat"})

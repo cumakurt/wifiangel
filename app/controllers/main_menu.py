@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
 import threading
-import time
 
+from rich.markup import escape
 from rich.prompt import Prompt
 
+from app.privacy import log_line
+from app.services.system.lifecycle_service import stop_scan
 from app.ui import render_menu_panel
 
 
@@ -18,42 +21,53 @@ def _adapter_mode_display(app) -> str:
     return "Unknown"
 
 
+def render_main(console, interface, mode, scanning=False):
+    intro = [
+        f"[meta]Adapter[/]  [info]{escape(log_line(interface or 'Unknown'))}[/]",
+        f"[meta]Interface mode[/]  [info]{escape(log_line(mode))}[/]",
+    ]
+    if scanning:
+        intro.append(
+            "[success]LIVE[/] [meta]Network scan running (table updates below; option 2 stops scan)[/]"
+        )
+
+    render_menu_panel(
+        console,
+        heading="Main menu",
+        intro_lines=intro,
+        items=[
+            ("1", "Start monitor mode"),
+            ("2", "Start or stop network scan"),
+            ("3", "Select target network"),
+            ("4", "Attack techniques"),
+            ("5", "Tools"),
+            ("6", "Automated assessment workflow"),
+            ("7", "Switch to managed mode"),
+            ("0", "Exit"),
+        ],
+    )
+
+
 def run_main_menu(app) -> None:
-    app.current_menu = "main"
     while True:
+        app.current_menu = "main"
         try:
-            intro = [
-                f"[meta]Adapter[/]  [cyan]{app.interface_name}[/]",
-                f"[meta]Interface mode[/]  [info]{_adapter_mode_display(app)}[/]",
-            ]
-            if app.scanning:
-                intro.append(
-                    "[success]LIVE[/] [meta]Network scan running (table updates below; option 2 stops scan)[/]"
-                )
-
-            render_menu_panel(
-                app.console,
-                heading="Main menu",
-                intro_lines=intro,
-                items=[
-                    ("1", "Start monitor mode"),
-                    ("2", "Start or stop network scan"),
-                    ("3", "Select target network"),
-                    ("4", "Attack techniques"),
-                    ("5", "Tools"),
-                    ("6", "Automated assessment workflow"),
-                    ("7", "Switch to managed mode"),
-                    ("0", "Exit"),
-                ],
-            )
-
-            choice = Prompt.ask("[heading]Option[/]")
+            render_main(app.console, app.interface_name, _adapter_mode_display(app), app.scanning)
+            choice = Prompt.ask("[heading]Option[/]", console=app.console).strip()
+            if choice not in set("01234567"):
+                app.console.print("[warning]Choose an option from 0 to 7.[/]")
+                continue
+            if choice in {"1", "4", "6", "7"} and not stop_scan(app):
+                continue
             app.logger.info(f"Main menu selection: {choice}")
 
             if choice == "1":
                 if not app.start_monitor_mode():
                     continue
             elif choice == "2":
+                was_running = app.scanning
+                if not stop_scan(app) or was_running:
+                    continue
                 if not app.wifi_adapter.is_monitor_mode(app.interface_name):
                     app.console.print("[warning]Monitor mode is required for scanning.[/]")
                     app.console.print("[info]Enabling monitor mode automatically...[/]")
@@ -61,14 +75,9 @@ def run_main_menu(app) -> None:
                         app.console.print("[error]Could not enable monitor mode.[/]")
                         continue
 
-                app.scanning = not app.scanning
-                if app.scanning:
-                    scan_thread = threading.Thread(target=app.scan_networks)
-                    scan_thread.daemon = True
-                    scan_thread.start()
-                    time.sleep(0.2)
-                else:
-                    app.console.print("[warning]Stopping scan...[/]")
+                app.scanning = True
+                app.scan_thread = threading.Thread(target=app.scan_networks, daemon=True)
+                app.scan_thread.start()
             elif choice == "3":
                 app.select_target_network()
             elif choice == "4":
@@ -83,31 +92,23 @@ def run_main_menu(app) -> None:
                 if app.wifi_adapter.get_interface_type(app.interface_name) == "managed":
                     app.console.print("[info]Interface is already in managed mode.[/]")
                     continue
-                if app.scanning:
-                    app.console.print("[warning]Stopping network scan before switching to managed mode...[/]")
-                    app.scanning = False
-                    time.sleep(1.2)
                 try:
-                    app.console.print("[info]Switching to managed mode (airmon-ng stop, iw type managed, NetworkManager)...[/]")
+                    app.console.print("[info]Restoring managed mode...[/]")
                     app.interface_name = app.wifi_adapter.set_managed_mode(app.interface_name)
                     app.console.print(f"[success]Managed mode[/]  [cyan]{app.interface_name}[/]")
                     app.logger.info("Main menu: interface set to managed mode on %s", app.interface_name)
-                except Exception as exc:
-                    app.console.print(f"[error]{exc!s}[/]")
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    app.console.print("[error]Could not confirm managed mode. See the session log.[/]")
                     app.logger.error("Main menu: set_managed_mode failed: %s", exc)
             elif choice == "0":
-                if app.scanning:
-                    app.console.print("[bold yellow]Stopping network scan...[/]")
-                    app.scanning = False
-                    time.sleep(1)
                 app.logger.info("Program shutting down...")
                 app.cleanup_and_exit()
 
+        except EOFError:
+            app.cleanup_and_exit()
         except KeyboardInterrupt:
             if app.scanning:
-                app.scanning = False
-                app.console.print("\n[bold yellow]Stopping network scan...[/]")
-                time.sleep(1)
+                stop_scan(app)
                 continue
             if app.current_menu == "main":
                 app.logger.info("Program shutting down...")

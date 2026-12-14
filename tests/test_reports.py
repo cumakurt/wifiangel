@@ -1,9 +1,9 @@
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
-from reports import generate_security_report
 from app.services.attacks.auto_hack_orchestrator import generate_html_report
+from reports import generate_security_report
 
 
 class DummyLogger:
@@ -29,7 +29,7 @@ class ReportGenerationTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            report = generate_security_report(log_dir, "20260506_120000")
+            report = generate_security_report(log_dir, "20260506_120000", masked=False)
             html = report.read_text(encoding="utf-8")
 
             self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
@@ -42,6 +42,7 @@ class ReportGenerationTests(unittest.TestCase):
             report = generate_security_report(
                 log_dir,
                 "20260506_120000",
+                masked=False,
                 networks={
                     "aa:bb:cc:dd:ee:ff": {
                         "ssid": "Lab<script>",
@@ -57,7 +58,7 @@ class ReportGenerationTests(unittest.TestCase):
             self.assertIn("SAE", html)
             self.assertIn("PMKID", html)
 
-    def test_auto_assessment_report_escapes_html_but_shows_passphrase(self):
+    def test_auto_assessment_report_escapes_html_and_shows_passphrase(self):
         with tempfile.TemporaryDirectory() as tmp:
             session_dir = Path(tmp) / "20260509_120000"
             session_dir.mkdir()
@@ -83,6 +84,9 @@ class ReportGenerationTests(unittest.TestCase):
 
             self.assertIn("Lab&lt;script&gt;", html)
             self.assertIn("Secret&lt;Pass&gt;&amp;1", html)
+            self.assertNotIn("Secret<Pass>&1", html)
+            self.assertNotIn("Masked", html)
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
             self.assertNotIn("Lab<script>", html)
             self.assertNotIn("<redacted", html)
 

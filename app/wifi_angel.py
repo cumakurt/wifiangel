@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
+from app.context.runtime_state import RuntimeState
 from typing import Optional
 
 from rich import box
@@ -43,7 +43,6 @@ from app.services.attacks.evil_twin_service import (
     run_eap_lab_ap as svc_run_eap_lab_ap,
     run_evil_twin_attack as svc_run_evil_twin_attack,
     run_evil_twin_attack_impl as svc_run_evil_twin_attack_impl,
-    verify_network_services as svc_verify_network_services,
 )
 from app.services.attacks.mitm_service import (
     format_bytes as svc_mitm_format_bytes,
@@ -104,16 +103,7 @@ from app.services.tools.analysis_service import (
 from app.services.tools.hidden_ssid_service import run_hidden_ssid_discovery as svc_run_hidden_ssid_discovery
 from app.services.tools.speed_test_service import run_speed_test as svc_run_speed_test
 from app.services.tools.session_browser import run_session_browser as svc_run_session_browser
-from app.services.tools.technical_service import (
-    run_capture_health_checker as svc_run_capture_health_checker,
-    run_channel_hopper_optimizer as svc_run_channel_hopper_optimizer,
-    run_handshake_validator_pro as svc_run_handshake_validator_pro,
-    run_rf_environment_profiler as svc_run_rf_environment_profiler,
-    run_technical_intelligence_menu as svc_run_technical_intelligence_menu,
-    run_wordlist_intelligence as svc_run_wordlist_intelligence,
-    run_wps_risk_analyzer as svc_run_wps_risk_analyzer,
-)
-from app.context.runtime_state import RuntimeState
+from app.services.tools.technical_service import run_technical_intelligence_menu as svc_run_technical_intelligence_menu
 from app.controllers.attack_menu import run_attack_menu as ctrl_run_attack_menu, run_deauth_menu as ctrl_run_deauth_menu
 from app.controllers.app_controller import run_application_loop as ctrl_run_application_loop
 from app.controllers.main_menu import run_main_menu as ctrl_run_main_menu
@@ -128,36 +118,16 @@ from config import (
 )
 
 
-class WiFiAngel:
+class WiFiAngel(RuntimeState):
     def __init__(self):
         if os.geteuid() != 0:
             print("[bold red]Root privileges are required to run WiFiAngel.[/]")
             sys.exit(1)
 
-        self.console = Console(theme=TUI_THEME, highlight=True)
-        self.networks = {}
-        self.probe_ssids = ()
-        self.clients = {}
-        self._networks_lock = threading.Lock()
-        self.interface_name = None
-        self.ap_interface = None
-        self.selected_network = None
-        self.report_attachments: list[dict[str, str]] = []
-        self.scanning = False
-        self.current_menu = "main"
-        self._suppress_live_updates = False
-        self._current_scan_channel = 0
+        logger = Logger()
+        runner = CommandRunner(logger=logger)
+        super().__init__(Console(theme=TUI_THEME, highlight=False), logger, runner, WiFiAdapterManager(runner))
         self.live = Live("", console=self.console, auto_refresh=False)
-        self.logger = Logger()
-        self.command_runner = CommandRunner(logger=self.logger)
-        self.wifi_adapter = WiFiAdapterManager(self.command_runner)
-        self.runtime_state = RuntimeState(
-            console=self.console,
-            logger=self.logger,
-            command_runner=self.command_runner,
-            wifi_adapter=self.wifi_adapter,
-        )
-        
         render_welcome_banner(
             self.console,
             author_line="Cuma KURT  cumakurt@gmail.com",
@@ -349,17 +319,11 @@ class WiFiAngel:
     def cleanup_evil_twin(self, original_settings, log_dir=None):
         return svc_cleanup_evil_twin(self, original_settings, log_dir)
 
-    def verify_network_services(self):
-        return svc_verify_network_services(self)
-
     def hidden_ssid_discovery(self):
         return svc_run_hidden_ssid_discovery(self)
 
     def bluetooth_iot_scanner(self):
         svc_run_bluetooth_iot_scanner(self)
-
-    def _bluetooth_iot_scanner_impl(self):
-        return svc_run_bluetooth_iot_scanner(self)
 
     def capture_handshake(self):
         """Captures WPA/WPA2/WPA3 handshake"""
@@ -396,24 +360,6 @@ class WiFiAngel:
     def technical_intelligence(self):
         svc_run_technical_intelligence_menu(self)
 
-    def rf_environment_profiler(self):
-        return svc_run_rf_environment_profiler(self)
-
-    def handshake_validator_pro(self):
-        return svc_run_handshake_validator_pro(self)
-
-    def wordlist_intelligence(self):
-        return svc_run_wordlist_intelligence(self)
-
-    def capture_health_checker(self):
-        return svc_run_capture_health_checker(self)
-
-    def wps_risk_analyzer(self):
-        return svc_run_wps_risk_analyzer(self)
-
-    def channel_hopper_optimizer(self):
-        return svc_run_channel_hopper_optimizer(self)
-
     def generate_session_report(self):
         return svc_run_generate_session_report(self)
 
@@ -422,9 +368,6 @@ class WiFiAngel:
 
     def probe_ssid_table(self):
         return svc_run_probe_ssid_table(self)
-
-    def _speed_test_impl(self):
-        return svc_run_speed_test(self)
 
     def _restore_settings(self, original_ip_forward, original_iptables, bettercap_process=None):
         return svc_mitm_restore_settings(self, original_ip_forward, original_iptables, bettercap_process)

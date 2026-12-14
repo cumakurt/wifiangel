@@ -120,11 +120,12 @@ class EvilTwinIptablesTests(unittest.TestCase):
         self.assertFalse(any("-N" in cmd for cmd in recorded))
         self.assertFalse(any(cmd[-1] == "MASQUERADE" for cmd in recorded))
 
-    def test_remove_ignores_runner_errors(self):
+    def test_remove_reports_runner_errors(self):
         def runner(_command):
             return 1
 
-        remove_evil_twin_nat(run=runner)
+        with self.assertRaises(RuntimeError):
+            remove_evil_twin_nat(run=runner)
 
     def test_setup_raises_when_insert_fails(self):
         def runner(command):
@@ -169,8 +170,9 @@ class MitmNatTests(unittest.TestCase):
         self.assertTrue(any(cmd[-1] == "MASQUERADE" for cmd in recorded))
         self.assertFalse(any(_is_global_table_flush(cmd) for cmd in recorded))
 
-    def test_remove_ignores_runner_errors(self):
-        remove_mitm_nat(out_iface="wlan0", run=lambda _command: 1)
+    def test_remove_reports_runner_errors(self):
+        with self.assertRaises(RuntimeError):
+            remove_mitm_nat(out_iface="wlan0", run=lambda _command: 1)
 
 
 if __name__ == "__main__":

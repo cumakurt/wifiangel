@@ -52,7 +52,7 @@ def discover_lab_sessions(
     sessions.extend(_directory_sessions(mitm_dir, kind=KIND_MITM, report_names=("redacted_findings.log", "traffic.txt", "events.log")))
     sessions.extend(sessions_from_hashcat_jobs(hashcat_jobs))
     sessions.sort(key=lambda item: item.modified, reverse=True)
-    return sessions[:80]
+    return sessions
 
 
 def sessions_from_hashcat_jobs(jobs: Sequence[Any]) -> list[LabSession]:
@@ -245,7 +245,7 @@ def _directory_sessions(
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return {}
     return payload if isinstance(payload, dict) else {}
 

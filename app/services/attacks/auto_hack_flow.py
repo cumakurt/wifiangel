@@ -124,7 +124,7 @@ def run_auto_hack_single_network(app, bssid, network, session_dir, wordlist, att
             f.write(f"  Channel: {channel}\n")
             f.write(f"  Security: {cipher}\n")
             f.write(f"  Clients: {len(clients)}\n")
-            f.write(f"  Client MACs: {', '.join(clients) if clients else 'None'}\n")
+
 
         if clients and allow_deauth:
             with ThreadPoolExecutor(max_workers=min(10, len(clients))) as deauth_executor:
@@ -284,7 +284,8 @@ def run_auto_hack_single_network(app, bssid, network, session_dir, wordlist, att
             f.write(f"Assessment on {ssid} completed at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
             f.write(f"  Handshake: {'Captured' if handshake_found else 'Failed'}\n")
             f.write(f"  PMKID: {'Captured' if pmkid_found else 'Failed'}\n")
-            f.write(f"  Passphrase: {result['password'] if result['password'] else 'Not found'}\n\n")
+            passphrase = str(result["password"]).replace("\r", " ").replace("\n", " ") if result["password"] else "Not found"
+            f.write(f"  Passphrase: {passphrase}\n\n")
 
         app.logger.info(f"Assessment on {ssid} completed. Passphrase recovered: {password_found}")
         return result

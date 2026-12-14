@@ -15,6 +15,7 @@ from rich.console import Group
 from rich.live import Live
 from rich.panel import Panel
 from rich.prompt import Prompt
+from rich.markup import escape as escape_markup
 from rich.table import Table
 
 from adapters.system_tools import terminate_process
@@ -39,34 +40,13 @@ from app.services.attacks.evil_twin_lab import (
     probe_lease_reachability,
 )
 from app.services.attacks.lab_portal import LabCaptivePortal, PORTAL_BIND_IP
-from cleanup import LAN_CIDR, apply_evil_twin_nat, remove_evil_twin_nat, resolve_evil_twin_log_dir
+from cleanup import LAN_CIDR, apply_evil_twin_nat, remove_evil_twin_nat
 from wifi.probes import preferred_evil_twin_ssid, probe_stats_from_app
 
 
-def _popen_to_logs(argv: list[str], stdout_path: Path, stderr_path: Path) -> subprocess.Popen:
-    """Start a child with logs on disk so PIPE buffers cannot deadlock it."""
-    stdout_handle = stdout_path.open("ab")
-    stderr_handle = stderr_path.open("ab")
-    proc = subprocess.Popen(
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=stdout_handle,
-        stderr=stderr_handle,
-    )
-    proc._wifiangel_log_handles = (stdout_handle, stderr_handle)  # type: ignore[attr-defined]
-    return proc
-
-
-def _close_popen_logs(proc: Optional[subprocess.Popen]) -> None:
-    handles = getattr(proc, "_wifiangel_log_handles", None) if proc is not None else None
-    if not handles:
-        return
-    for handle in handles:
-        try:
-            handle.close()
-        except Exception:
-            pass
-
+def _private_process(argv: list[str]) -> subprocess.Popen:
+    """Discard raw process output so secrets cannot reach disk."""
+    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
 
 def run_evil_twin_attack(app) -> None:
@@ -84,34 +64,6 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
     original_settings = {}
     log_dir: Optional[Path] = None
     eap_mode = mode == "eap"
-
-    try:
-        try:
-            Path("/var/lib/misc/dnsmasq.leases").unlink()
-        except FileNotFoundError:
-            pass
-        try:
-            with open("/var/lib/misc/dnsmasq.leases", "w"):
-                pass
-            subprocess.run(["chmod", "644", "/var/lib/misc/dnsmasq.leases"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            dnsmasq_dir = Path("/var/lib/misc")
-            if not dnsmasq_dir.exists():
-                dnsmasq_dir.mkdir(parents=True, exist_ok=True)
-                subprocess.run(["chmod", "755", str(dnsmasq_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception as exc:
-            app.logger.log_evil_twin(f"Warning: Could not create dnsmasq.leases file: {str(exc)}")
-        evil_twin_dir = app.logger.log_dir / "evil_twin"
-        if evil_twin_dir.exists():
-            for file in evil_twin_dir.glob("*"):
-                try:
-                    if file.is_dir():
-                        shutil.rmtree(file)
-                    else:
-                        file.unlink()
-                except Exception:
-                    pass
-    except Exception as exc:
-        app.logger.log_evil_twin(f"Warning: Could not clear previous cache: {str(exc)}")
 
     try:
         app.console.print("[bold blue]Saving original network settings...[/]")
@@ -171,31 +123,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
             original_settings["evil_twin_ap_iface"] = ap_iface
 
         original_settings["ip_forward"] = subprocess.check_output(["cat", "/proc/sys/net/ipv4/ip_forward"]).decode().strip()
-        original_settings["interface_state"] = subprocess.check_output(["ip", "addr", "show", ap_iface]).decode()
-        original_settings["route_table"] = subprocess.check_output(["ip", "route", "show"]).decode()
         original_settings["evil_twin_uplink"] = app._default_ipv4_uplink_interface(exclude=role_exclude_ifaces(app))
-        original_settings["resolved_status"] = subprocess.run(
-            ["systemctl", "is-active", "systemd-resolved"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        ).stdout.decode().strip()
-        original_settings["network_manager_status"] = subprocess.run(
-            ["systemctl", "is-active", "NetworkManager"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        ).stdout.decode().strip()
-        original_settings["wpa_supplicant_status"] = subprocess.run(
-            ["systemctl", "is-active", "wpa_supplicant"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        ).stdout.decode().strip()
-
-        try:
-            original_settings["wifi_connections"] = subprocess.check_output(
-                ["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"]
-            ).decode()
-        except Exception:
-            original_settings["wifi_connections"] = ""
 
         default_ssid = ""
         default_channel = "1"
@@ -271,11 +199,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
             if not valid_eap_identity(eap_identity):
                 app.console.print("[bold red]Invalid EAP identity. Use 1-64 characters without quotes or line breaks.[/]")
                 return
-            eap_password = Prompt.ask(
-                "Lab EAP password",
-                default=DEFAULT_EAP_PASSWORD,
-                password=True,
-            )
+            eap_password = Prompt.ask("Lab EAP password")
             if not valid_eap_password(eap_password):
                 app.console.print("[bold red]Invalid EAP password. Use 1-63 characters without quotes or line breaks.[/]")
                 return
@@ -340,6 +264,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
                 app.console.print(f"[bold red]Could not create EAP lab material: {exc}[/]")
                 app.logger.log_evil_twin(f"EAP lab material failed: {exc}", error=True)
                 return
+            original_settings["temporary_configs"] = [material.user_file,material.private_key]
             hostapd_conf = build_eap_hostapd_conf(
                 ap_iface=ap_iface,
                 ssid=ssid,
@@ -369,35 +294,13 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
         )
 
         app.console.print("[bold blue]Preparing network environment...[/]")
-        app.logger.log_evil_twin("Stopping network services")
-        subprocess.run(["systemctl", "stop", "NetworkManager"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["systemctl", "stop", "wpa_supplicant"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["killall", "dnsmasq"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["killall", "hostapd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(2)
-
-        uplink = original_settings.get("evil_twin_uplink")
-        if uplink and uplink not in role_exclude_ifaces(app):
-            app.console.print(f"[bold blue]Refreshing DHCP on uplink {uplink} (internet exit)...[/]")
-            app.logger.log_evil_twin(f"Renewing DHCP on uplink {uplink} after stopping NetworkManager")
-            app._renew_dhcp_on_interface(uplink)
-            time.sleep(2)
-            uplink_live = app._default_ipv4_uplink_interface(exclude=role_exclude_ifaces(app))
-            if uplink_live:
-                uplink = uplink_live
-                original_settings["evil_twin_uplink"] = uplink
-            else:
-                app.console.print(
-                    "[yellow]No default route after NM stop. Use Ethernet (or second NIC) with DHCP for internet uplink.[/]"
-                )
-
+        original_settings["network_changed"] = True
         app.console.print("[bold blue]Configuring network interface...[/]")
         app.logger.log_evil_twin("Configuring network interface")
-        subprocess.run(["rfkill", "unblock", "all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["ip", "link", "set", ap_iface, "down"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["ip", "addr", "flush", "dev", ap_iface], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["ip", "link", "set", ap_iface, "up"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["ip", "addr", "add", "192.168.1.1/24", "dev", ap_iface], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        added = subprocess.run(["ip", "addr", "add", "192.168.1.1/24", "dev", ap_iface], capture_output=True)
+        if added.returncode:
+            raise RuntimeError("Unable to reserve a session address without replacing existing addresses")
+        original_settings["session_address"] = True
         time.sleep(2)
 
         lab_portal = None
@@ -420,6 +323,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
 
         hostapd_path = log_dir / "hostapd.conf"
         dnsmasq_path = log_dir / "dnsmasq.conf"
+        original_settings.setdefault("temporary_configs",[]).extend([hostapd_path, dnsmasq_path])
         with open(hostapd_path, "w") as f:
             f.write(hostapd_conf)
         hostapd_path.chmod(0o600)
@@ -429,11 +333,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
 
         app.console.print("[bold blue]Starting Evil Twin access point...[/]")
         app.logger.log_evil_twin("Starting access point")
-        hostapd_stdout = log_dir / "hostapd.stdout.log"
-        hostapd_stderr = log_dir / "hostapd.stderr.log"
-        dnsmasq_stdout = log_dir / "dnsmasq.stdout.log"
-        dnsmasq_stderr = log_dir / "dnsmasq.stderr.log"
-        hostapd_proc = _popen_to_logs(["hostapd", str(hostapd_path)], hostapd_stdout, hostapd_stderr)
+        hostapd_proc = _private_process(["hostapd", str(hostapd_path)])
         original_settings["hostapd_proc"] = hostapd_proc
         time.sleep(3)
         if hostapd_proc.poll() is not None:
@@ -441,10 +341,8 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
             raise Exception("Failed to start hostapd. Check your wireless adapter.")
 
         app.logger.log_evil_twin("Starting DHCP server")
-        dnsmasq_proc = _popen_to_logs(
+        dnsmasq_proc = _private_process(
             ["dnsmasq", "-C", str(dnsmasq_path), "-d"],
-            dnsmasq_stdout,
-            dnsmasq_stderr,
         )
         original_settings["dnsmasq_proc"] = dnsmasq_proc
         time.sleep(2)
@@ -466,6 +364,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
         app.logger.log_evil_twin("Configuring scoped iptables chains for Evil Twin internet sharing")
         nat_installed = False
         try:
+            app._lab_nat_pending = True
             apply_evil_twin_nat(
                 ap_iface=ap_iface,
                 wan_iface=wan_iface,
@@ -524,13 +423,13 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
             tcp_connections: list[tuple[str, str, str]] = []
             tcp_poll = {"last": 0.0}
             isolation_check = evaluate_isolation_check([], {}, isolated=isolate_clients)
-            cache_dir = Path("/tmp/wifiangel_evil_twin")
+            cache_dir = log_dir / "local"
             cache_dir.mkdir(exist_ok=True)
             session_file = cache_dir / f"clients_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
             leases_file = log_dir / "dnsmasq.leases"
             try:
                 leases_file.touch(exist_ok=True)
-                subprocess.run(["chmod", "644", str(leases_file)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                leases_file.chmod(0o600)
             except Exception as exc:
                 app.logger.log_evil_twin(f"Warning: Could not create dnsmasq.leases file: {str(exc)}")
 
@@ -550,27 +449,21 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
                 elapsed = int(time.time() - start_time)
                 time_str = f"{elapsed//3600:02d}:{(elapsed%3600)//60:02d}:{elapsed%60:02d}"
                 if eap_mode:
-                    security_str = eap_methods_label()
+                    security_str = f"{eap_methods_label()} {escape_markup(eap_password)}"
                 else:
-                    security_str = f"WPA2-PSK ({wpa_passphrase})" if use_wpa2 else "Open"
+                    security_str = f"WPA2-PSK {escape_markup(wpa_passphrase)}" if use_wpa2 else "Open"
                 ap_status = "[bold green]Active"
                 if hostapd_proc.poll() is not None or dnsmasq_proc.poll() is not None:
                     ap_status = "[bold red]Error"
                     app.logger.log_evil_twin("Service crashed, attempting restart")
                     if hostapd_proc.poll() is not None:
-                        _close_popen_logs(hostapd_proc)
-                        hostapd_proc = _popen_to_logs(
+                        hostapd_proc = _private_process(
                             ["hostapd", str(hostapd_path)],
-                            hostapd_stdout,
-                            hostapd_stderr,
                         )
                         original_settings["hostapd_proc"] = hostapd_proc
                     if dnsmasq_proc.poll() is not None:
-                        _close_popen_logs(dnsmasq_proc)
-                        dnsmasq_proc = _popen_to_logs(
+                        dnsmasq_proc = _private_process(
                             ["dnsmasq", "-C", str(dnsmasq_path), "-d"],
-                            dnsmasq_stdout,
-                            dnsmasq_stderr,
                         )
                         original_settings["dnsmasq_proc"] = dnsmasq_proc
                 status_table.add_row(ssid, str(channel), security_str, ap_status, time_str)
@@ -720,204 +613,64 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
 
 def cleanup_evil_twin(app, original_settings, log_dir=None) -> None:
     """Cleanup Evil Twin attack resources."""
-    log_dir = resolve_evil_twin_log_dir(app.logger.log_dir, log_dir)
-    app.console.print("[bold blue]Cleaning up and restoring network settings...[/]")
-    app.logger.log_evil_twin("Starting cleanup process")
+    failures = []
 
-    try:
-        portal = original_settings.get("lab_portal")
-        if portal is not None:
-            try:
-                portal.stop()
-            except Exception:
-                pass
-            original_settings["lab_portal"] = None
-
-        cache_dir = Path("/tmp/wifiangel_evil_twin")
-        if cache_dir.exists():
-            try:
-                shutil.rmtree(cache_dir)
-            except Exception:
-                pass
-
+    def attempt(name, fn, *args, **kwargs):
         try:
-            leases_file = log_dir / "dnsmasq.leases"
-            if leases_file.exists():
-                with open(leases_file, "w", encoding="utf-8"):
-                    pass
-                subprocess.run(["chmod", "644", str(leases_file)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+            fn(*args, **kwargs)
+            return True
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            failures.append(name)
+            app.logger.error("Recovery of %s failed: %s", name, exc)
+            return False
 
-        app.logger.log_evil_twin("Stopping session hostapd/dnsmasq processes")
-        for key in ("hostapd_proc", "dnsmasq_proc"):
-            proc = original_settings.get(key)
-            terminate_process(proc, timeout=3)
-            _close_popen_logs(proc)
-            original_settings[key] = None
-
-        if "ip_forward" in original_settings:
-            app.logger.log_evil_twin("Resetting IP forwarding")
-            subprocess.run(
-                ["sysctl", f"net.ipv4.ip_forward={original_settings['ip_forward']}"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-        prev_acct = original_settings.get("nf_conntrack_acct")
-        if prev_acct is not None:
-            subprocess.run(
-                ["sysctl", "-w", f"net.netfilter.nf_conntrack_acct={prev_acct}"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-        app.logger.log_evil_twin("Removing scoped Evil Twin iptables chains")
-        try:
-            remove_evil_twin_nat()
-        except Exception:
-            app.logger.log_evil_twin("Failed to remove WIFIANGEL_ET iptables chains", error=True)
-
-        ap_iface = original_settings.get("evil_twin_ap_iface") or app.interface_name
-        dedicated = bool(original_settings.get("evil_twin_dedicated_ap"))
-        restore_iface = ap_iface if dedicated else app.interface_name
-
-        if not dedicated and "mon" in str(restore_iface):
-            try:
-                subprocess.run(["airmon-ng", "stop", restore_iface], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                app.interface_name = str(restore_iface).replace("mon", "")
-                restore_iface = app.interface_name
-            except Exception:
-                app.logger.log_evil_twin("Failed to stop monitor mode using airmon-ng", error=True)
-
-        subprocess.run(["ip", "link", "set", restore_iface, "down"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["iw", restore_iface, "set", "type", "managed"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["ip", "link", "set", restore_iface, "up"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-        if original_settings.get("resolved_status") == "active":
-            subprocess.run(["systemctl", "restart", "systemd-resolved"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if original_settings.get("wpa_supplicant_status") == "active":
-            subprocess.run(["systemctl", "restart", "wpa_supplicant"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if original_settings.get("network_manager_status") == "active":
-            subprocess.run(["systemctl", "restart", "NetworkManager"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-        app.console.print("[success]Network settings restored successfully.[/]")
-        if dedicated:
-            app.console.print(f"[success]AP interface [cyan]{restore_iface}[/] set to managed. Capture radio unchanged.[/]")
-        else:
-            app.console.print("[success]Interface switched back to managed mode.[/]")
-        app.console.print("[info]You can now manually connect to your WiFi network.[/]")
-    except Exception as exc:
-        app.logger.log_evil_twin(f"Error during cleanup: {str(exc)}", error=True)
-        app.console.print(f"[bold red]Error during cleanup: {str(exc)}[/]")
-    finally:
-        if original_settings.get("evil_twin_dedicated_ap"):
-            _ensure_service_active(app, "NetworkManager", warn="NetworkManager")
-        else:
-            verify_network_services(app)
-
-
-def verify_network_services(app) -> None:
-    """Verify that network services are running correctly."""
-    try:
-        _ensure_service_active(app, "NetworkManager", warn="NetworkManager")
-        _ensure_service_active(app, "wpa_supplicant", warn="wpa_supplicant")
-        _ensure_managed_mode(app)
-    except Exception as exc:
-        app.logger.error(f"Error during network service verification: {str(exc)}")
-        app.console.print("[error]Could not verify network services status[/]")
-
-
-def _ensure_service_active(app, service_name: str, *, warn: str) -> None:
-    try:
-        status = subprocess.run(
-            ["systemctl", "is-active", service_name],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=5,
-        ).stdout.decode().strip()
-        if status == "active":
-            return
-        app.console.print(f"[warning]{warn} is not active, attempting to restart...[/]")
-        try:
-            subprocess.run(["systemctl", "restart", service_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-            time.sleep(2)
-            status = subprocess.run(
-                ["systemctl", "is-active", service_name],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=5,
-            ).stdout.decode().strip()
-            if status != "active" and service_name == "NetworkManager":
-                subprocess.run(["systemctl", "start", service_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-                time.sleep(2)
-                status = subprocess.run(
-                    ["systemctl", "is-active", service_name],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=5,
-                ).stdout.decode().strip()
-            if status != "active":
-                app.console.print(f"[error]Failed to restart {warn}[/]")
-        except subprocess.TimeoutExpired:
-            app.console.print(f"[error]{warn} restart timed out[/]")
-        except Exception as exc:
-            app.console.print(f"[error]Error restarting {warn}: {str(exc)}[/]")
-    except subprocess.TimeoutExpired:
-        app.console.print(f"[error]{warn} status check timed out[/]")
-    except Exception as exc:
-        app.console.print(f"[error]Error checking {warn}: {str(exc)}[/]")
-
-
-def _ensure_managed_mode(app) -> None:
-    try:
-        mode = app.wifi_adapter.get_interface_type(app.interface_name)
-
-        def _legacy_iwconfig_managed() -> Optional[bool]:
-            try:
-                r = subprocess.run(
-                    ["iwconfig", app.interface_name],
+    portal = original_settings.pop("lab_portal", None)
+    if portal:
+        attempt("portal", portal.stop)
+    for key in ("hostapd_proc", "dnsmasq_proc"):
+        proc = original_settings.pop(key, None)
+        if proc:
+            attempt(key, terminate_process, proc, timeout=3)
+            if proc.poll() is None:
+                failures.append(key)
+    for path in original_settings.pop("temporary_configs", []):
+        attempt("temporary configuration", path.unlink, missing_ok=True)
+    if getattr(app, "_lab_nat_pending", False) and attempt("firewall", remove_evil_twin_nat):
+        app._lab_nat_pending = False
+    if original_settings.pop("network_changed", False):
+        for key, setting in (
+            ("ip_forward", "net.ipv4.ip_forward"),
+            ("nf_conntrack_acct", "net.netfilter.nf_conntrack_acct"),
+        ):
+            value = original_settings.get(key)
+            if value is not None:
+                attempt(
+                    key,
+                    app.command_runner.run,
+                    ["sysctl", f"{setting}={value}"],
                     capture_output=True,
-                    text=True,
                     timeout=5,
+                    check=True,
                 )
-                if r.returncode != 0:
-                    return None
-                return "Mode:Managed" in r.stdout
-            except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-                return None
-
-        if mode is None:
-            legacy = _legacy_iwconfig_managed()
-            if legacy is True:
-                mode = "managed"
-            elif legacy is False:
-                mode = "other"
-
-        if mode == "managed":
-            return
-        if mode is None:
-            app.console.print(
-                "[warning]Could not read interface mode via `iw` or `iwconfig`; "
-                "skipped mode check (wireless-tools may be missing or driver has no WE).[/]"
+        iface = original_settings["evil_twin_ap_iface"]
+        if original_settings.get("session_address"):
+            attempt(
+                "session address",
+                app.command_runner.run,
+                ["ip", "addr", "del", "192.168.1.1/24", "dev", iface],
+                capture_output=True,
+                timeout=5,
+                check=True,
             )
-            return
 
-        app.console.print("[warning]Interface not in managed mode, attempting to fix...[/]")
-        try:
-            subprocess.run(["ip", "link", "set", app.interface_name, "down"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            subprocess.run(["iw", app.interface_name, "set", "type", "managed"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            subprocess.run(["ip", "link", "set", app.interface_name, "up"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-            time.sleep(2)
-            mode2 = app.wifi_adapter.get_interface_type(app.interface_name)
-            if mode2 != "managed" and _legacy_iwconfig_managed() is not True:
-                app.console.print("[error]Failed to set interface to managed mode[/]")
-        except subprocess.TimeoutExpired:
-            app.console.print("[error]Interface mode change timed out[/]")
-        except Exception as exc:
-            app.console.print(f"[error]Error changing interface mode: {str(exc)}[/]")
-    except Exception as exc:
-        app.console.print(f"[warning]Interface mode verification issue: {str(exc)}[/]")
+        def verify():
+            if app.wifi_adapter.get_interface_type(iface) != "managed":
+                raise RuntimeError("Could not verify adapter recovery")
+
+        attempt("adapter", verify)
+    if failures:
+        app._recovery_failed = True
+        app.console.print("[error]Recovery incomplete · " + ", ".join(failures) + "[/]")
 
 
 def _valid_hostapd_ssid(ssid: str) -> bool:

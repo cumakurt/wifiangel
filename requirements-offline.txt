@@ -1,0 +1,3 @@
+# Report dashboard and hardware-free tests
+rich>=13.7,<16
+pytest>=8,<10

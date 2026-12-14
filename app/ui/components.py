@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from rich import box
 from rich.console import Console, Group
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from wifi.playbook import AssessmentPlaybook
-
+from app.privacy import log_line
 from .theme import BORDER_STYLE
+
+if TYPE_CHECKING:
+    from wifi.playbook import AssessmentPlaybook
 
 
 def render_welcome_banner(console: Console, *, author_line: str, url_line: str) -> None:
@@ -51,26 +54,29 @@ def render_menu_panel(
     foot_hint: str = "Enter the option number",
 ) -> None:
     """Menu panel with aligned numeric keys."""
-    blocks: list[str] = [f"[heading]{heading}[/]", ""]
+    blocks = [f"[heading]{heading}[/]"]
     if intro_lines:
-        for line in intro_lines:
-            blocks.append(line)
-        blocks.append("")
-    for key, label in items:
-        blocks.append(f"  [menu.key]{key:>2}[/]  {label}")
-    blocks.append("")
-    blocks.append(f"[meta]{foot_hint}  |  Ctrl+C where supported[/]")
-    content = "\n".join(blocks)
+        blocks.extend(intro_lines)
+    blocks.extend(f"  [menu.key]{key:>2}[/]  {label}" for key, label in items)
+    compact = len(blocks) + 8 >= console.height
     console.print(
         Panel(
-            content,
+            "\n".join(blocks),
             border_style=BORDER_STYLE,
             box=box.ROUNDED,
-            padding=(1, 2),
+            padding=(0 if compact else 1, 1),
             title="[title]WiFiAngel[/]",
             title_align="left",
+            subtitle=f"[meta]{foot_hint}[/]" if console.width >= 36 else None,
+            subtitle_align="right",
+            width=min(console.width, 88),
         )
     )
+
+
+def literal(value: object) -> Text:
+    """Never parse terminal markup or controls in labels from external data."""
+    return Text(log_line(value))
 
 
 def create_scan_results_table() -> Table:
@@ -87,9 +93,9 @@ def create_scan_results_table() -> Table:
     table.add_column("#", style="meta", justify="right", width=3)
     table.add_column("BSSID", style="cyan", overflow="ellipsis", max_width=19)
     table.add_column("SSID", style="highlight", overflow="ellipsis", max_width=28)
-    table.add_column("Ch", justify="center", style="bright_white", width=4)
+    table.add_column("Ch", justify="center", style="default", width=4)
     table.add_column("Security", style="accent", overflow="ellipsis", max_width=18)
-    table.add_column("dBm", justify="right", style="yellow", width=5)
+    table.add_column("dBm", justify="right", style="warning", width=5)
     table.add_column("Clients", justify="right", style="green", width=7)
     return table
 
@@ -100,7 +106,7 @@ def target_banner(
     bssid: str,
     playbook: Optional[AssessmentPlaybook] = None,
 ) -> None:
-    body = f"[meta]Target[/]  [highlight]{ssid}[/]  [meta]({bssid})[/]"
+    body = f"[meta]Target[/]  [highlight]{escape(log_line(ssid))}[/]  [meta]({escape(log_line(bssid))})[/]"
     if playbook is not None:
         body += (
             f"\n[meta]AKM[/]  [accent]{playbook.akm_label}[/]"

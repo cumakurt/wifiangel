@@ -23,8 +23,8 @@ def ensure_wireless_iface_exists(app, preferred: str) -> str:
         mon = app.wifi_adapter.find_monitor_interface()
         if mon and mon not in candidates:
             candidates.append(mon)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        app.logger.warning("Could not read interface state: %s", exc)
     for iface in app.wifi_adapter.list_wireless_interfaces():
         if iface not in candidates:
             candidates.append(iface)

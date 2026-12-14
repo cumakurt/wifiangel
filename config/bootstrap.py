@@ -9,6 +9,8 @@ import sys
 
 from rich.console import Console
 
+from app.privacy import private_dir
+
 from .defaults import OPTIONAL_SYSTEM_TOOLS, REQUIRED_SYSTEM_TOOLS, RUNTIME_DIRS
 
 
@@ -56,15 +58,13 @@ def check_required_packages(console: Console) -> None:
             console.print(f"   - {pkg}")
 
         console.print("\n[yellow]To install missing packages:[/]")
-        console.print(
-            f"[white]sudo apt update && sudo apt install -y {' '.join(missing_packages)}[/]"
-        )
+        console.print(f"[white]sudo apt update && sudo apt install -y {' '.join(missing_packages)}[/]")
         sys.exit(1)
 
 
 def ensure_runtime_dirs() -> None:
     for directory in RUNTIME_DIRS:
-        directory.mkdir(parents=True, exist_ok=True)
+        private_dir(directory)
 
 
 def warn_optional_missing_tools(console: Console) -> None:

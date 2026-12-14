@@ -15,6 +15,7 @@ from adapters.system_tools import terminate_process
 from attacks.commands import airodump_network_discovery
 from app.services.runtime_helpers import ensure_networks_lock, snapshot_networks
 from app.ui import create_scan_results_table
+from app.ui.components import literal
 from config import TMP_DIR
 from wifi.airodump_csv import (
     ap_row_to_network_fields,
@@ -46,7 +47,8 @@ def run_airodump_scan_loop(app) -> None:
         while app.scanning:
             time.sleep(1.05)
             if proc.poll() is not None:
-                app.logger.error(f"airodump-ng exited unexpectedly (code {proc.returncode})")
+                app.scanning = False
+                app.logger.error(f"Background process stopped (code {proc.returncode})")
                 break
             if not csv_path.is_file():
                 continue
@@ -139,30 +141,26 @@ def run_results_updater(app) -> None:
         try:
             render_results_table(app)
             time.sleep(0.3)
-        except Exception as exc:
-            app.logger.error(f"Results update error: {exc}")
-            time.sleep(0.1)
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            app.logger.error(f"Results display stopped: {exc}")
+            app.scanning = False
 
 
 def run_scan_networks(app, *, live_table: bool = True) -> None:
     if not live_table:
-        app.logger.info("Network scan requested without live table; forcing live table on")
-        live_table = True
-    app.logger.info("Starting network scan (live_table=%s)", live_table)
-    app._suppress_live_updates = not live_table
-    if live_table:
-        try:
-            app.live.start()
-        except Exception:
-            pass
+        app.logger.info("A visible live display is required")
+    app._suppress_live_updates = False
+    try:
+        app.live.start()
+    except (OSError, RuntimeError, ValueError) as exc:
+        app.logger.error("Could not open live display: %s", exc)
+        app.scanning = False
+        return
 
     ensure_networks_lock(app)
 
-    max_workers = 2 if live_table else 1
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [executor.submit(run_airodump_scan_loop, app)]
-        if live_table:
-            futures.append(executor.submit(run_results_updater, app))
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(run_airodump_scan_loop, app), executor.submit(run_results_updater, app)]
         try:
             while app.scanning:
                 time.sleep(0.1)
@@ -175,17 +173,16 @@ def run_scan_networks(app, *, live_table: bool = True) -> None:
             app.scanning = False
             app.console.print("\n[bold yellow]Stopping network scan...[/]")
         finally:
-            if live_table:
-                try:
-                    app.live.stop()
-                except Exception:
-                    pass
-            app._suppress_live_updates = False
+            app.scanning = False
+            try:
+                app.live.stop()
+            except (OSError, RuntimeError, ValueError) as exc:
+                app.logger.warning("Background cleanup: %s", exc)
             for future in futures:
                 try:
                     future.result(timeout=2.0)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    app.logger.warning("Background cleanup: %s", exc)
             app.logger.info("Network scan stopped")
 
 
@@ -267,15 +264,15 @@ def render_results_table(app) -> None:
         table.add_row(
             str(idx),
             bssid,
-            data["ssid"],
+            literal(data["ssid"]),
             str(data["channel"]),
-            data["cipher"],
+            literal(data["cipher"]),
             str(data["signal"]),
             str(len(data["clients"])),
         )
 
     try:
-        app.live.update(table)
-        app.live.refresh()
-    except Exception:
-        pass
+        app.live.update(table, refresh=True)
+    except (RuntimeError, OSError, ValueError) as exc:
+        app.logger.warning("Display unavailable: %s", exc)
+        app.scanning = False

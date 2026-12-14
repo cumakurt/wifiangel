@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 
 from rich import box
@@ -38,8 +39,7 @@ def initialize_adapter(app, required_binaries) -> None:
         if len(wifi_interfaces) > 1:
             app.console.print()
             rows = "\n".join(
-                f"  [menu.key]{i:>2}[/]  [cyan]{iface}[/]"
-                for i, iface in enumerate(wifi_interfaces, 1)
+                f"  [menu.key]{i:>2}[/]  [cyan]{iface}[/]" for i, iface in enumerate(wifi_interfaces, 1)
             )
             app.console.print(
                 Panel(
@@ -60,7 +60,10 @@ def initialize_adapter(app, required_binaries) -> None:
 
         app.console.print(f"[success]OK[/] [meta]Adapter ready[/]  [cyan]{app.interface_name}[/]")
         app.logger.info(f"WiFi adapter initialized: {app.interface_name}")
-    except Exception as exc:
+    except (KeyboardInterrupt, EOFError):
+        app.console.print("[warning]Startup cancelled.[/]")
+        sys.exit(130)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         app.logger.error(f"Could not initialize WiFi adapter: {str(exc)}")
         app.console.print(f"[bold red]Could not initialize WiFi adapter: {str(exc)}[/]")
         sys.exit(1)

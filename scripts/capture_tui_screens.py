@@ -40,6 +40,8 @@ from app.ui import (  # noqa: E402
     target_banner,
 )
 from wifi.playbook import recommend_assessment  # noqa: E402
+from app.controllers.main_menu import render_main
+from app.controllers.tools_menu import render_tools
 
 OUT = ROOT / "images"
 WIDTH = 92
@@ -182,46 +184,11 @@ def paint_welcome(console: Console) -> None:
 
 
 def paint_main(console: Console) -> None:
-    render_menu_panel(
-        console,
-        heading="Main menu",
-        intro_lines=[
-            "[meta]Adapter[/]  [cyan]wlan0[/]",
-            "[meta]Interface mode[/]  [info]Managed[/]",
-        ],
-        items=[
-            ("1", "Start monitor mode"),
-            ("2", "Start or stop network scan"),
-            ("3", "Select target network"),
-            ("4", "Attack techniques"),
-            ("5", "Tools"),
-            ("6", "Automated assessment workflow"),
-            ("7", "Switch to managed mode"),
-            ("0", "Exit"),
-        ],
-    )
+    render_main(console, "wlan0", "Managed")
 
 
 def paint_main_scan(console: Console) -> None:
-    render_menu_panel(
-        console,
-        heading="Main menu",
-        intro_lines=[
-            "[meta]Adapter[/]  [cyan]wlan0mon[/]",
-            "[meta]Interface mode[/]  [info]Monitor[/]",
-            "[success]LIVE[/] [meta]Network scan running (table updates below; option 2 stops scan)[/]",
-        ],
-        items=[
-            ("1", "Start monitor mode"),
-            ("2", "Start or stop network scan"),
-            ("3", "Select target network"),
-            ("4", "Attack techniques"),
-            ("5", "Tools"),
-            ("6", "Automated assessment workflow"),
-            ("7", "Switch to managed mode"),
-            ("0", "Exit"),
-        ],
-    )
+    render_main(console, "wlan0mon", "Monitor", True)
     table = create_scan_results_table()
     for idx, (bssid, data) in enumerate(_lab_networks(), 1):
         table.add_row(
@@ -274,34 +241,7 @@ def paint_deauth(console: Console) -> None:
 
 
 def paint_tools(console: Console) -> None:
-    render_menu_panel(
-        console,
-        heading="Tools",
-        items=[
-            ("1", "Wi-Fi adapter settings"),
-            ("2", "Network statistics"),
-            ("3", "Client analysis"),
-            ("4", "MAC address changer"),
-            ("5", "Signal analyzer"),
-            ("6", "Channel optimizer"),
-            ("7", "Security audit"),
-            ("8", "Hidden SSID discovery"),
-            ("9", "Bluetooth and IoT scan"),
-            ("10", "Network speed test"),
-            ("11", "RF Environment Profiler"),
-            ("12", "Handshake Validator Pro"),
-            ("13", "Wordlist Intelligence"),
-            ("14", "Capture Health Checker"),
-            ("15", "WPS Risk Analyzer"),
-            ("16", "Channel Hopper Optimizer"),
-            ("17", "Technical intelligence"),
-            ("18", "Network hopper"),
-            ("19", "Generate HTML session report"),
-            ("20", "Probe SSIDs (client PNL)"),
-            ("21", "Session browser"),
-            ("0", "Back to main menu"),
-        ],
-    )
+    render_tools(console)
 
 
 def paint_adapter(console: Console) -> None:
@@ -384,37 +324,11 @@ def paint_hashcat_jobs(console: Console) -> None:
 
 
 def paint_session_browser(console: Console) -> None:
-    table = Table(
-        title="[bold blue]Lab sessions[/]",
-        box=box.MINIMAL,
-        border_style=BORDER_STYLE,
-        show_header=True,
-        header_style="bold magenta",
-    )
-    table.add_column("#", style="dim", justify="right")
-    table.add_column("Kind", style="cyan")
-    table.add_column("Label", style="yellow")
-    table.add_column("Status", style="green")
-    table.add_column("Hash", style="white")
-    table.add_column("Detail", style="magenta")
-    table.add_row("1", "handshake", "Lab-WPA2", "usable", "lab.22000", "score 86")
-    table.add_row("2", "auto-hack", "20260509_120411", "captured", "hash.22000", "1 recovered")
-    table.add_row("3", "mitm", "20260509_121002", "complete", "-", "eth0 ARP session")
-    table.add_row("4", "hashcat", "a1b2c3d4e5f6", "queued", "lab.22000", "mode 22000")
-    console.print(table)
-    console.print()
-    render_menu_panel(
-        console,
-        heading="Session browser",
-        items=[
-            ("1", "Refresh list"),
-            ("2", "Show details"),
-            ("3", "Re-validate artifact"),
-            ("4", "Queue hashcat job"),
-            ("5", "Attach to HTML report"),
-            ("0", "Back"),
-        ],
-    )
+    from types import SimpleNamespace
+    from app.services.tools.session_browser import render_session_page
+    from wifi.sessions import LabSession
+    rows=[LabSession("report","",f"Example {number}",datetime(2026,5,9).timestamp(),"saved","","") for number in range(1,4)]
+    render_session_page(SimpleNamespace(console=console),rows,0,1,len(rows))
 
 
 def paint_select_target(console: Console) -> None:
@@ -558,55 +472,17 @@ def paint_auto_hack(console: Console) -> None:
     results.add_column("Handshake", style="green")
     results.add_column("PMKID", style="blue")
     results.add_column("Password", style="magenta")
-    results.add_row("Lab-WPA2", "[success]Assessment successful - passphrase recovered.", "[green]Captured", "[yellow]Trying", "********")
+    results.add_row("Lab-WPA2", "[success]Assessment successful - passphrase recovered.", "[green]Captured", "[yellow]Trying", "lab-passphrase")
     results.add_row("Lab-WPS", "[warning]Captured data but could not recover passphrase.", "[green]Captured", "[red]Failed", "")
     console.print(results)
 
 
 def paint_network_stats(console: Console) -> None:
-    table = Table(
-        show_header=True,
-        header_style="bold magenta",
-        box=box.MINIMAL,
-        border_style=BORDER_STYLE,
-        title="[bold blue]Network Statistics[/]",
-    )
-    table.add_column("Network", style="cyan")
-    table.add_column("Channel", style="green")
-    table.add_column("Security", style="yellow")
-    table.add_column("Signal", style="blue")
-    table.add_column("Clients", style="magenta")
-    table.add_column("Data Packets", style="cyan")
-    table.add_column("First Seen", style="green")
-    table.add_column("Last Seen", style="yellow")
-    for _, network in _lab_networks():
-        table.add_row(
-            network["ssid"],
-            str(network["channel"]),
-            network["cipher"],
-            str(network["signal"]),
-            str(len(network["clients"])),
-            str(network["data_packets"]),
-            network["first_seen"].strftime("%H:%M:%S"),
-            network["last_seen"].strftime("%H:%M:%S"),
-        )
-    console.print(table)
-    console.print()
-    clients = Table(
-        show_header=True,
-        header_style="bold magenta",
-        box=box.MINIMAL,
-        border_style=BORDER_STYLE,
-        title="[bold blue]Client Analysis[/]",
-    )
-    clients.add_column("Client MAC", style="cyan")
-    clients.add_column("Connected To", style="green")
-    clients.add_column("Network Security", style="yellow")
-    clients.add_column("Data Packets", style="blue")
-    for _, network in _lab_networks():
-        for client in sorted(network["clients"]):
-            clients.add_row(client, network["ssid"], network["cipher"], str(network["data_packets"]))
-    console.print(clients)
+    from types import SimpleNamespace
+    from app.services.tools.analysis_service import run_show_network_stats,run_client_analysis
+    sample=SimpleNamespace(console=console,networks=dict(_lab_networks()))
+    run_show_network_stats(sample)
+    run_client_analysis(sample)
 
 
 def paint_probe_ssids(console: Console) -> None:

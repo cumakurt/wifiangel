@@ -1,4 +1,3 @@
-import logging
 import tempfile
 import unittest
 from datetime import datetime
@@ -15,20 +14,6 @@ class _FrozenDateTime(datetime):
 
 
 class LoggerTests(unittest.TestCase):
-    def tearDown(self):
-        for name in (
-            "WiFiAngel",
-            "WiFiAngel.Attacks",
-            "WiFiAngel.Networks",
-            "WiFiAngel.Clients",
-            "WiFiAngel.EvilTwin",
-            "WiFiAngel.DNS",
-            "WiFiAngel.Traffic",
-        ):
-            logger = logging.getLogger(name)
-            logger.handlers.clear()
-            logger.propagate = True
-
     def test_child_loggers_do_not_propagate_or_duplicate_handlers(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch("app.logger.LOGS_ROOT", Path(tmp)), patch("app.logger.datetime", _FrozenDateTime):
@@ -37,7 +22,13 @@ class LoggerTests(unittest.TestCase):
                 self.assertFalse(first.attack_logger.propagate)
                 self.assertFalse(first.logger.propagate)
                 self.assertEqual(len(first.attack_logger.handlers), 1)
-                self.assertIs(first.attack_logger.handlers[0], second.attack_logger.handlers[0])
+                self.assertIsNot(first.attack_logger.handlers[0], second.attack_logger.handlers[0])
+                first.info("first")
+                second.info("second")
+                self.assertNotIn("second", first.main_log.read_text())
+                self.assertNotEqual(first.log_dir, second.log_dir)
+                first.close()
+                second.close()
 
     def test_log_evil_twin_error_flag_uses_error_level(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -49,3 +40,4 @@ class LoggerTests(unittest.TestCase):
                 main = logger.main_log.read_text(encoding="utf-8")
                 self.assertIn("ERROR", main)
                 self.assertIn("Evil Twin: boom", main)
+                logger.close()

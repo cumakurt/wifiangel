@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import subprocess
-import time
 
 from rich import box
 from rich.panel import Panel
@@ -24,7 +23,7 @@ def run_change_adapter_mode(app) -> None:
         ],
     )
 
-    choice = Prompt.ask("[heading]Option[/]")
+    choice = Prompt.ask("[heading]Option[/]", choices=["0", "1", "2"], console=app.console)
     try:
         if choice == "1":
             app.interface_name = app.wifi_adapter.start_monitor_mode(app.interface_name)
@@ -33,18 +32,10 @@ def run_change_adapter_mode(app) -> None:
         elif choice == "2":
             app.console.print("[info]Switching to managed mode...[/]")
             app.interface_name = app.wifi_adapter.set_managed_mode(app.interface_name)
-            time.sleep(2)
-            try:
-                iw_info = subprocess.check_output(["iwconfig", app.interface_name], stderr=subprocess.STDOUT).decode()
-                if "Mode:Managed" in iw_info:
-                    app.console.print(f"[success]Managed mode[/]  [cyan]{app.interface_name}[/]")
-                    app.logger.info(f"Switched to managed mode: {app.interface_name}")
-                else:
-                    app.console.print("[warning]Interface might not be in managed mode.[/]")
-            except Exception as exc:
-                app.console.print(f"[error]Verification failed:[/] {exc!s}")
-    except Exception as exc:
-        app.console.print(f"[error]{exc!s}[/]")
+            app.console.print(f"[success]Managed mode[/]  [cyan]{app.interface_name}[/]")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        app.logger.error("Adapter mode change failed: %s", exc)
+        app.console.print("[error]Could not confirm adapter mode.[/]")
 
 
 def run_change_channel(app) -> None:
@@ -62,10 +53,13 @@ def run_change_channel(app) -> None:
 
 def run_show_adapter_info(app) -> None:
     try:
-        info = subprocess.check_output(["iwconfig", app.interface_name]).decode()
-        app.console.print(Panel(info, title="Adapter Information", border_style=BORDER_STYLE, box=box.MINIMAL))
-    except Exception as exc:
-        app.console.print(f"[bold red]Error: {str(exc)}[/]")
+        info = app.command_runner.check_output(["iwconfig", app.interface_name], timeout=5)
+        app.console.print(
+            Panel(info, title="Adapter Information", border_style=BORDER_STYLE, box=box.MINIMAL)
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        app.logger.error("Adapter information unavailable: %s", exc)
+        app.console.print("[error]Adapter information is unavailable.[/]")
 
 
 def run_select_capture_interface(app) -> None:
@@ -133,11 +127,10 @@ def run_mac_changer(app) -> None:
     def apply_macchanger(args):
         app.console.print(f"[bold blue]Updating MAC address for {app.interface_name}...[/]")
         app.wifi_adapter.set_link_down(app.interface_name)
-        result = app.command_runner.run(
-            ["macchanger", *args, app.interface_name],
-            capture_output=True,
-        )
-        app.wifi_adapter.set_link_up(app.interface_name)
+        try:
+            result=app.command_runner.run(["macchanger",*args,app.interface_name], capture_output=True, timeout=10)
+        finally:
+            app.wifi_adapter.set_link_up(app.interface_name)
         output = result.stdout.strip() or result.stderr.strip()
         if result.ok:
             app.console.print(Panel(output, title="MAC Changer", border_style=BORDER_STYLE, box=box.MINIMAL))

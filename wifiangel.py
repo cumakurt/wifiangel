@@ -17,7 +17,28 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-from app.main import main
+import os
+import sys
+from pathlib import Path
+
+
+def main():
+    args = sys.argv[1:]
+    # ./run.sh sets WIFIANGEL_INTERACTIVE after selecting the project interpreter.
+    if (
+        not args
+        and os.environ.get("WIFIANGEL_INTERACTIVE") != "1"
+        and (Path(sys.prefix) / ".wifiangel-offline").is_file()
+    ):
+        args = ["--home", "--lang", "tr"]
+    if args:
+        from app.offline import main as offline
+
+        return offline(args)
+    from app.main import main as interactive
+
+    return interactive()
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

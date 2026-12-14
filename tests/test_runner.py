@@ -28,12 +28,22 @@ class CommandRunnerTests(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual(result.args, ("iw", "dev", "wlan0mon", "set", "channel", "36"))
 
-    def test_kill_processes_uses_exact_name_match(self):
-        runner = CommandRunner(dry_run=True)
-        runner.kill_processes(["airodump-ng"])
-        # dry-run still records via run(); last call is the force kill
-        result = runner.run(["pkill", "-9", "-x", "airodump-ng"])
-        self.assertEqual(result.args, ("pkill", "-9", "-x", "airodump-ng"))
+    def test_only_owned_children_are_stopped(self):
+        runner = CommandRunner()
+        with (
+            patch("adapters.system_tools.runner.subprocess.Popen") as spawn,
+            patch.object(runner, "run") as run,
+        ):
+            child = spawn.return_value
+            child.args = ["example"]
+            child.poll.return_value = None
+            runner.popen(["example"])
+            runner.kill_processes(["other"])
+            child.terminate.assert_not_called()
+            child.poll.side_effect = [None, None, 0]
+            runner.kill_processes(["example"])
+            child.terminate.assert_called_once()
+            run.assert_not_called()
 
     def test_terminate_process_skips_none_and_exited(self):
         terminate_process(None)
@@ -55,7 +65,9 @@ class CommandRunnerStdinTests(unittest.TestCase):
     def test_run_uses_devnull_stdin_when_no_input(self):
         runner = CommandRunner(dry_run=False)
         with patch("adapters.system_tools.runner.subprocess.run") as mocked:
-            mocked.return_value = subprocess.CompletedProcess(args=["true"], returncode=0, stdout="", stderr="")
+            mocked.return_value = subprocess.CompletedProcess(
+                args=["true"], returncode=0, stdout="", stderr=""
+            )
             runner.run(["true"])
             kwargs = mocked.call_args.kwargs
             self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
@@ -64,7 +76,9 @@ class CommandRunnerStdinTests(unittest.TestCase):
     def test_run_passes_input_without_stdin(self):
         runner = CommandRunner(dry_run=False)
         with patch("adapters.system_tools.runner.subprocess.run") as mocked:
-            mocked.return_value = subprocess.CompletedProcess(args=["cat"], returncode=0, stdout="", stderr="")
+            mocked.return_value = subprocess.CompletedProcess(
+                args=["cat"], returncode=0, stdout="", stderr=""
+            )
             runner.run(["cat"], input="rules")
             kwargs = mocked.call_args.kwargs
             self.assertEqual(kwargs["input"], "rules")

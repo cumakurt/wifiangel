@@ -1,10 +1,19 @@
-from types import SimpleNamespace
 import threading
 import unittest
+from contextlib import nullcontext
+from importlib.util import find_spec
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
-from app.services.attacks.mitm_service import probe_subnet_hosts, restore_settings
 from cleanup.iptables import MITM_NAT_CHAIN
+
+# The host recovery check must also work without network libraries installed.
+with (
+    patch.dict("sys.modules", netifaces=ModuleType("netifaces"))
+    if find_spec("netifaces") is None
+    else nullcontext()
+):
+    from app.services.attacks import mitm_service
 
 
 class _Console:
@@ -20,8 +29,8 @@ class MitmServiceTests(unittest.TestCase):
             seen.append(ip)
             return ip == "192.168.9.2"
 
-        with patch("app.services.attacks.mitm_service.host_is_reachable", side_effect=fake_reachable):
-            found = probe_subnet_hosts(
+        with patch.object(mitm_service, "host_is_reachable", side_effect=fake_reachable):
+            found = mitm_service.probe_subnet_hosts(
                 "192.168.9.",
                 skip_ip="192.168.9.1",
                 cancel=threading.Event(),
@@ -51,8 +60,8 @@ class MitmServiceTests(unittest.TestCase):
             command_runner=Runner(),
             _mitm_out_iface="eth0",
         )
-        with patch("app.services.attacks.mitm_service.remove_mitm_nat", side_effect=fake_remove):
-            restore_settings(app, "0", None, bettercap_process=None)
+        with patch.object(mitm_service, "remove_mitm_nat", side_effect=fake_remove):
+            mitm_service.restore_settings(app, "0", None, bettercap_process=None)
 
         self.assertFalse(any(cmd == ["iptables", "-F"] for cmd in calls))
         self.assertFalse(any(cmd[:4] == ["iptables", "-t", "nat", "-F"] and len(cmd) == 4 for cmd in calls))

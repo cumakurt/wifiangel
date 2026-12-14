@@ -1,6 +1,6 @@
 import unittest
 
-from wifi.airodump_csv import parse_airodump_csv, parse_probed_essid_field, probed_essids_by_bssid, station_probe_rows
+from wifi.airodump_csv import parse_probed_essid_field, probed_essids_by_bssid, station_probe_rows
 from wifi.probes import preferred_evil_twin_ssid, summarize_probe_ssids, usable_lab_ssid
 
 

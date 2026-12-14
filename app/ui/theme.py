@@ -2,31 +2,34 @@
 
 from __future__ import annotations
 
+from os import getenv
 from types import SimpleNamespace
 
 from rich.theme import Theme
 
 # Rich Table/Panel border_style uses Style.parse(), which does not resolve Theme
 # aliases like markup [border] does. Keep this equal to the "border" theme entry.
-BORDER_STYLE = "dim bright_black"
+LIGHT = getenv("WIFIANGEL_THEME", "dark").lower() == "light"
+BORDER_STYLE = "blue" if LIGHT else "cyan"
+_KEY = "bold blue" if LIGHT else "bold bright_cyan"
 
 TUI_THEME = Theme(
     {
-        "brand": "bold bright_cyan",
-        "brand_sub": "dim cyan",
-        "title": "bold bright_white",
-        "heading": "bold cyan",
-        "menu.key": "bold bright_cyan",
+        "brand": _KEY,
+        "brand_sub": BORDER_STYLE,
+        "title": "bold default",
+        "heading": _KEY,
+        "menu.key": _KEY,
         "menu.text": "default",
-        "menu.dim": "dim white",
+        "menu.dim": "default",
         "accent": "bright_magenta",
         "success": "bold green",
-        "warning": "bold yellow",
+        "warning": "bold dark_orange3" if LIGHT else "bold yellow",
         "error": "bold red",
-        "info": "bright_blue",
-        "border": "dim bright_black",
-        "meta": "dim",
-        "highlight": "bold white",
+        "info": BORDER_STYLE,
+        "border": BORDER_STYLE,
+        "meta": "default",
+        "highlight": "bold default",
     }
 )
 

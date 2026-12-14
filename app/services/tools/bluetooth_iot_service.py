@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import subprocess
 import time
 from datetime import datetime
 
@@ -15,6 +14,7 @@ from rich.prompt import Prompt
 from rich.table import Table
 
 from app.ui import BORDER_STYLE
+from app.ui.components import literal
 
 try:
     from bleak import BleakScanner
@@ -31,7 +31,7 @@ except ImportError:  # Optional dependency for mDNS IoT discovery only.
 def run_bluetooth_iot_scanner(app) -> None:
     """Scan for Bluetooth and IoT devices."""
     app.console.clear()
-    app.create_header()
+    app.console.print(app.create_header())
 
     menu = """
         [bold cyan]Bluetooth & IoT Scanner[/]
@@ -42,7 +42,7 @@ def run_bluetooth_iot_scanner(app) -> None:
         """
     app.console.print(menu)
 
-    choice = input("\nEnter your choice (0-2): ")
+    choice = Prompt.ask("Option",choices=["0","1","2"],console=app.console)
 
     if choice == "1":
         if BleakScanner is None:
@@ -103,7 +103,7 @@ def run_bluetooth_iot_scanner(app) -> None:
                     "rssi": advertising_data.rssi if advertising_data.rssi else "N/A",
                     "manufacturer_data": advertising_data.manufacturer_data,
                     "type": device_type,
-                    "first_seen": datetime.now().strftime("%H:%M:%S"),
+                    "first_seen": devices.get(device.address, {}).get("first_seen") or datetime.now().strftime("%H:%M:%S"),
                 }
 
             def create_status_table():
@@ -120,7 +120,7 @@ def run_bluetooth_iot_scanner(app) -> None:
                 table.add_column("RSSI (dBm)", style="yellow")
                 table.add_column("First Seen", style="magenta")
                 for addr, dev in sorted(devices.items(), key=lambda x: x[1]["first_seen"]):
-                    table.add_row(addr, dev["name"], dev["type"], str(dev["rssi"]), dev["first_seen"])
+                    table.add_row(addr, literal(dev["name"]), dev["type"], str(dev["rssi"]), dev["first_seen"])
                 elapsed = int(time.time() - start_time)
                 remaining = max(scan_duration - elapsed, 0)
                 time_info = f"\n[bold yellow]Scan Time: {elapsed}s / {scan_duration}s (Remaining: {remaining}s)[/]"
@@ -130,7 +130,7 @@ def run_bluetooth_iot_scanner(app) -> None:
                 app.console.print("\n[info]Starting BLE scan (60 seconds)...[/]")
                 app.console.print("[yellow]Press Ctrl+C to stop scanning[/]")
                 async with BleakScanner(detection_callback=detection_callback):
-                    with Live(create_status_table(), refresh_per_second=2) as live:
+                    with Live(create_status_table(), console=app.console, refresh_per_second=2) as live:
                         while (time.time() - start_time) < scan_duration:
                             live.update(create_status_table())
                             await asyncio.sleep(0.5)
@@ -158,46 +158,18 @@ def run_bluetooth_iot_scanner(app) -> None:
             app.console.print("[bold red]IoT discovery requires the `zeroconf` package.[/]")
             app.console.print("[yellow]Install with:[/] [white]pip install zeroconf[/]")
             return
-        try:
-            iw_info = subprocess.check_output(["iwconfig", app.interface_name]).decode()
-            if "Mode:Monitor" in iw_info:
-                app.console.print("[warning]Interface is in monitor mode. Switching to managed mode...[/]")
-                subprocess.run(["airmon-ng", "stop", app.interface_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                app.interface_name = app.interface_name.replace("mon", "")
-                subprocess.run(["ip", "link", "set", app.interface_name, "down"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                subprocess.run(["iw", app.interface_name, "set", "type", "managed"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                subprocess.run(["ip", "link", "set", app.interface_name, "up"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                subprocess.run(["systemctl", "restart", "NetworkManager"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(2)
-                app.console.print("[success]Interface switched to managed mode[/]")
-        except Exception as exc:
-            app.console.print(f"[bold red]Error checking interface mode: {str(exc)}[/]")
+        if app.wifi_adapter.is_monitor_mode(app.interface_name):
+            app.console.print("[warning]This tool requires an existing normal connection. No adapter settings changed.[/]")
             return
 
-        try:
-            ip_info = subprocess.check_output(["ip", "route", "show"]).decode()
-            default_network = None
-            for line in ip_info.split("\n"):
-                if "default via" in line:
-                    parts = line.split()
-                    interface = parts[4]
-                    ip_addr = subprocess.check_output(["ip", "addr", "show", interface]).decode()
-                    for addr_line in ip_addr.split("\n"):
-                        if "inet " in addr_line:
-                            network = addr_line.split()[1].split("/")[0]
-                            default_network = ".".join(network.split(".")[:-1]) + ".0/24"
-                            break
-                    break
-        except Exception:
-            default_network = "192.168.1.0/24"
-
-        app.console.print(f"\n[bold cyan]Current Network: {default_network}[/]")
-        ip_block = Prompt.ask("Enter IP block to scan (e.g., 192.168.1.0/24)", default=default_network)
+        ip_block = Prompt.ask("Authorized network range (empty cancels)",console=app.console).strip()
+        if not ip_block:
+            return
         try:
             ipaddress.ip_network(ip_block, strict=False)
         except ValueError:
-            app.console.print("[bold red]Invalid IP block format! Using default network.[/]")
-            ip_block = default_network
+            app.console.print("[bold red]Invalid IP block. Cancelled.[/]")
+            return
 
         class IoTListener:
             def __init__(self, console, target_network):
@@ -247,7 +219,7 @@ def run_bluetooth_iot_scanner(app) -> None:
                 table.add_column("First Seen", style="magenta")
                 for service_name, service in sorted(self.discovered_services.items(), key=lambda x: x[1]["first_seen"]):
                     table.add_row(
-                        service_name,
+                        literal(service_name),
                         service["type"],
                         "\n".join(service["addresses"]),
                         str(service["port"]),
@@ -295,6 +267,7 @@ def run_bluetooth_iot_scanner(app) -> None:
                     time.sleep(0.1)
             except KeyboardInterrupt:
                 app.console.print("\n[bold yellow]Scan stopped by user![/]")
+                return
             if listener.discovered_services:
                 app.console.print("\n[success]Scan completed.[/]")
             else:

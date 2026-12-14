@@ -10,15 +10,11 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.text import Text
 
+from app.privacy import redact_sensitive_text as redact_sensitive_text
 from app.ui import BORDER_STYLE
-
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9_.-]+")
-_SENSITIVE_ASSIGNMENT = re.compile(
-    r"(?i)\b(password|passwd|pwd|token|secret|authorization|cookie|set-cookie|api[_-]?key)\b"
-    r"\s*([:=])\s*([^,\s;&]+)"
-)
 
 
 def sanitize_filename(value: object, *, fallback: str = "artifact", max_length: int = 96) -> str:
@@ -33,26 +29,16 @@ def sanitize_filename(value: object, *, fallback: str = "artifact", max_length: 
     return text or fallback
 
 
-def redact_sensitive_text(value: object) -> str:
-    """Redact common secret-bearing assignments from tool output."""
-    text = str(value or "")
-
-    def _replacement(match: re.Match[str]) -> str:
-        return f"{match.group(1)}{match.group(2)}<redacted>"
-
-    return _SENSITIVE_ASSIGNMENT.sub(_replacement, text)
-
-
 def confirm_legal_use(console) -> bool:
     """Ask for the single startup legal-use confirmation."""
     lines = [
-        Text("Legal use confirmation", style="bold yellow", justify="center"),
+        Text("Legal use confirmation", style="warning", justify="center"),
         Text(""),
         Text("Use WiFiAngel only for lawful, authorized security testing."),
         Text("You are responsible for complying with all applicable laws, rules, and permissions."),
         Text("Only test networks and equipment you own or have explicit authorization to assess."),
         Text(""),
-        Text("Continue? (Y/N)", style="bold cyan", justify="center"),
+        Text("Continue? (Y/N)", style="heading", justify="center"),
     ]
 
     console.print(
@@ -64,7 +50,7 @@ def confirm_legal_use(console) -> bool:
         )
     )
     try:
-        answer = Prompt.ask("Confirmation", default="N")
+        answer = Prompt.ask("Confirmation", default="N", console=console)
     except (EOFError, KeyboardInterrupt):
         console.print("\n[warning]Startup cancelled.[/]")
         return False

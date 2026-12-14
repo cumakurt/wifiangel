@@ -1,66 +1,30 @@
-# WiFiAngel Modularization Notes
+# WiFiAngel application boundaries
 
-This document summarizes the controller/service split introduced for `app/wifi_angel.py`.
+The standard-library entry point handles help, diagnostics and offline previews before importing the interactive application. This keeps report reading independent of root, network tools and optional Python packages.
 
-## Current module boundaries
+## Offline workflow
 
-- `app/wifi_angel.py`
-  - Orchestrator class (`WiFiAngel`)
-  - Delegates scan, menu routing, and heavy-domain entrypoints
-- `app/context/runtime_state.py`
-  - Shared runtime dependency container (`RuntimeState`)
-- `app/controllers/main_menu.py`
-  - Main menu flow
-- `app/controllers/attack_menu.py`
-  - Attack and deauth menu flows
-- `app/controllers/tools_menu.py`
-  - Tools and adapter settings menu flows
-- `app/controllers/app_controller.py`
-  - Top-level application run loop
-- `app/services/network/scan_service.py`
-  - Discovery, packet aggregation, and live scan table updates
-- `app/services/network/targeting_service.py`
-  - Target selection and channel-hopping helpers
-- `app/services/attacks/evil_twin_service.py`
-  - Evil Twin attack flow + cleanup/verification
-- `app/services/attacks/mitm_service.py`
-  - MITM attack flow + runtime helpers
-- `app/services/attacks/auto_hack_orchestrator.py`
-  - Auto-hack orchestration + HTML report generation
-- `app/services/tools/speed_test_service.py`
-  - Speed test entrypoint
-- `app/services/tools/bluetooth_iot_service.py`
-  - Bluetooth/IoT scan entrypoint
-- `app/services/tools/hidden_ssid_service.py`
-  - Hidden SSID discovery flow
-- `app/services/tools/adapter_service.py`
-  - Adapter mode/channel/info/MAC helpers
-- `app/services/system/network_helpers.py`
-  - Interface/uplink/bootstrap networking helpers
-- `app/services/system/lifecycle_service.py`
-  - Shutdown cleanup lifecycle
-- `app/services/system/bootstrap_service.py`
-  - Adapter/tool startup initialization
+- `app/offline.py` parses arguments and performs environment checks. It imports the Rich dashboard only when requested.
+- `app/report_library.py` separates filesystem discovery, sorting and bounded HTML parsing. Counts are available only when all three standard metrics are present. The preview reads at most 64 KiB for files above 8 MiB, verifies file identity and modification time, and returns metadata from the open file.
+- `app/ui/report_dashboard.py` handles terminal layout and actions. Search, sort and page navigation reuse one index. Only explicit open and compare actions read report bodies.
+- A marked offline environment routes the launcher to the offline home menu. Its health check probes that environment in an isolated Python process with a five-second timeout. The offline tests include a temporary installation with no wireless modules.
 
-## Design rules
+## Session ownership
 
-- Keep `WiFiAngel` as orchestrator, not an implementation dumping ground.
-- Place domain logic in `app/services/*`.
-- Keep menu rendering and option dispatch in `app/controllers/*`.
-- Preserve user-visible behavior while refactoring internals.
+- `app/context/runtime_state.py` defines the per-session data and injected dependencies. `WiFiAngel` initializes this state and connects existing controllers to services.
+- `app/controllers/` owns navigation. The Tools controller uses a single grouped option registry. The main controller owns the background thread handle.
+- `app/services/runtime_helpers.py` takes snapshots of mutable records under the session lock. Render outside the lock.
+- `app/services/system/lifecycle_service.py` waits for background work and runs outstanding recovery actions independently. It remembers only completed shutdowns, retries transient child process and adapter failures once, and returns a nonzero exit status on incomplete recovery.
+- `adapters/system_tools/runner.py` tracks processes returned by its own `popen`. Other process owners remain responsible for stopping their own children. Never terminate a process by global name.
 
-## Refactor status (current snapshot)
+## Data and presentation
 
-- Previously planned heavy extractions are completed:
-  - `_evil_twin_attack_impl` extracted
-  - `_mitm_attack_impl` extracted
-  - `_speed_test_impl` extracted
-  - `_bluetooth_iot_scanner_impl` extracted
-- `app/wifi_angel.py` is now an orchestrator-focused class with delegated domain logic.
-- `app/wifi_angel.py` line count reduced from monolithic ~4.8k to ~445 lines.
+- `app/privacy.py` supplies single-line log sanitization and atomic private writes.
+- `app/logger.py` creates isolated loggers for each session. New rows use tab-separated fields. The report reader supports legacy rows.
+- `reports/html.py` publishes complete HTML files with a hard link so concurrent exports cannot overwrite each other. The masked export omits identifiers, raw labels, paths and logs. Private reports may contain sensitive metadata.
+- `app/ui/` contains shared Rich components and style tokens. Use literal text for external data and reserve markup for trusted UI text.
+- `scripts/capture_tui_screens.py` reuses the main, tools, statistics and session list renderers with sample data. Other screenshots are illustrative.
 
-## Verification baseline
+## Verification
 
-- Keep syntax checks green using AST parse-based validation for edited modules.
-- Keep lints clean on touched files (`ReadLints`, optional `pyflakes`).
-- Preserve CLI/TUI behavior and menu flow while moving internals.
+Run the hardware-free checks described in the README. A passing simulation does not verify recovery on actual hardware. Treat previous report files as sensitive even after upgrading.

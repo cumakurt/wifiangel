@@ -19,5 +19,6 @@ def run_application_loop(app) -> None:
                     app.current_menu = "main"
                     continue
     except Exception as exc:
-        app.logger.error(f"Unexpected error: {str(exc)}")
+        app.logger.error(f"Unexpected error ({type(exc).__name__}): {exc}")
+        app.console.print("[error]Unexpected application error. Please review the session log.[/]")
         app.cleanup_and_exit(exit_code=1)

@@ -8,8 +8,55 @@ WiFiAngel is an interactive **terminal (TUI)** application for **authorized** wi
 
 ---
 
+## Offline reports and diagnostics
+
+These commands use the Python standard library. They do not start a network session, install dependencies, require root, or modify saved files.
+
+~~~bash
+python3 wifiangel.py --offline
+python3 wifiangel.py --offline --filter 2026 --lang tr
+python3 wifiangel.py --offline --older-than 30
+python3 wifiangel.py --offline path/to/report.html
+python3 wifiangel.py --health
+python3 wifiangel.py --version
+~~~
+
+The preview reads headings, summary counts and paragraphs from local HTML files up to 8 MiB. For larger standard exports it reads the first 64 KiB and shows the header and totals only. A larger report without complete standard counts in that header is rejected. Tables and scripts are excluded because historical reports may contain secrets. The age filter only lists files for manual review. Turkish labels are available for offline summaries. The report dashboard offers Turkish and English labels. Original report text retains its source language. Other interactive menus are in English.
+
+The shared terminal palette defaults to dark. Set **WIFIANGEL_THEME=light** for a light background. HTML exports follow the browser theme. Standard reports also offer local search and print styles.
+
+### Offline dashboard
+
+The offline profile uses Python 3.10+ and Rich. `./run.sh --home` opens the Turkish offline main menu. Choose 1 to browse and compare reports, 2 for the latest summary, 3 for an environment check, 4 to change the language or 0 to exit. The dashboard flag goes directly to the report list. Those report commands skip system package setup and do not request root. Use an explicit flag to select English or to filter results before opening the panel.
+
+~~~bash
+./run.sh --home --lang en
+./run.sh --dashboard --lang en
+./run.sh --dashboard --lang tr --sort size
+./run.sh --offline --sort oldest --older-than 30
+./run.sh --health --lang tr
+~~~
+
+| Key | Action |
+|---|---|
+| Row number | Read the saved summary |
+| `n` and `p` | Next and previous page |
+| `/` | Filter by filename, path or local modification date. An empty search resets the filter |
+| `s` | Cycle through newest, oldest and largest first |
+| `c` | Enter two row numbers separated by a space to compare totals for networks, clients and attachments |
+| `r` | Refresh the file list |
+| `x` | Reset the search and age filters |
+| `0` or `q` | Exit |
+
+The list uses modification time and reads file metadata once per refresh. Opening a report checks its current date and size. A notice appears if either has changed. The age filter counts full 24-hour periods. A comparison shows the second report minus the first. These are changes in saved totals. Older reports without all three counts can be previewed but cannot supply a difference. Output redirected to a file or pipe contains a single screen. Use `--offline` for the full listing.
+
+The shell launcher finds reports relative to the project, including when called from another directory. An explicit relative preview path is resolved from the caller’s directory. Direct Python invocations list reports from the current working directory.
+
+Both the interactive dashboard and the plain listing return 1 for incomplete listings. The health check asks the local environment’s interpreter to import Rich and checks its actual Python version against the recorded version. It returns 1 for a missing or inconsistent environment, an unavailable dashboard dependency or a timeout. The pip and pytest indicators are informational. Invalid arguments return 2.
+
 ## Contents
 
+- [Offline dashboard](#offline-dashboard)
 - [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
@@ -43,7 +90,7 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | **1** | **WPA / WPA2 / WPA3 handshake capture** | Advanced capture engine: `airodump-ng` plus optional `hcxdumptool` PMKID source, PMF/WPA3-aware deauthentication strategy, client prioritization, frame-level EAPOL replay scoring (cached while the pcap is unchanged), live quality telemetry, best-artifact promotion, manifest JSON, optional `.22000` export, and hashcat job queue integration. |
 | **2** | **Deauthentication** | Submenu: broadcast deauth to all associated clients, or targeted deauth to one client MAC (`aireplay-ng`). |
 | **3** | **PMKID capture** | `hcxdumptool` capture to `pcapng`, conversion with **`hcxpcapngtool`** to **22000** hash format, optional PMKID verification helpers. |
-| **4** | **Dictionary attack** | Run **`aircrack-ng`** (or related flow) against a captured handshake using a wordlist (defaults under `config/defaults.py`). Recovered passphrases are shown in the TUI; they are **not** written to `main.log`. |
+| **4** | **Dictionary attack** | Run **`aircrack-ng`** (or related flow) against a captured handshake using a wordlist (defaults under `config/defaults.py`). The result table shows recovered passphrases. |
 | **5** | **Hybrid (handshake + PMKID)** | Combined capture path: handshake and PMKID in one workflow, then crack attempts as data becomes available. |
 | **6** | **WPS attack** | **`reaver`**: Pixie Dust (`-K 1`) or PIN brute force, with live output in the TUI (requires WPS-enabled target). |
 | **7** | **Evil Twin lab** | **`hostapd`** + **`dnsmasq`** fake AP. Optional **lab captive portal** (HTTP + DNS sink) and **client isolation** with a two-lease AP reachability check. NAT uses scoped `WIFIANGEL_ET_*` chains (no host-wide `iptables -F`). Session `hostapd`/`dnsmasq` processes are stopped by PID on teardown. SSID defaults to the selected target, otherwise the most-probed client PNL name from the last scan. |
@@ -56,24 +103,18 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | # | Feature | Summary |
 |---|---------|---------|
 | **1** | **Wi-Fi adapter settings** | Toggle **monitor / managed** mode, **set channel**, show adapter info, **select capture NIC** and optional second **AP NIC** for Evil Twin without restarting the TUI. |
-| **2** | **Network statistics** | Table of discovered networks: channels, security, signal, clients, data packet counts, first/last seen (requires prior scan data). |
-| **3** | **Client analysis** | Lists client MACs observed per network with security context. |
+| **2** | **Network statistics** | Paged session observations. Columns adapt to the terminal width. Seen counts distinct observed clients. Times refer to record updates. |
+| **3** | **Client history** | Historical associations without per-client packet estimates. |
 | **4** | **MAC address changer** | Wrapper around **`macchanger`**: show, random, custom, restore. |
-| **5** | **Signal analyzer** | Signal-strength oriented view for scanned APs. |
-| **6** | **Channel optimizer** | Channel recommendation / analysis helpers for 2.4/5 GHz scans. |
-| **7** | **Security audit** | High-level security posture summary from scan-derived data. |
+| **5** | **Signal history** | Up to ten record updates. A stopped session shows its last saved value. |
+| **6** | **Channel usage** | Counts of observed networks by channel. No channel quality claims are inferred. |
+| **7** | **Security audit** | Basic encryption posture and WPS warnings. Unrecognized data is marked unknown. |
 | **8** | **Hidden SSID discovery** | Workflows to infer or surface hidden SSIDs where frames allow. |
 | **9** | **Bluetooth and IoT scan** | **`bleak`**-based BLE discovery; lists nearby BLE devices when available. |
-| **10** | **Network speed test** | Upload/download probes via **`curl`** (or configured runners), with formatted throughput and simple recommendations. |
-| **11** | **RF Environment Profiler** | Channel density, estimated noise pressure, and overlap-aware interference profiling; suggests best channels for targeting strategy. |
-| **12** | **Handshake Validator Pro** | Multi-source validation for captured handshake/PMKID artifacts using quality scoring plus `aircrack-ng` and `hcxhashtool` checks when available. |
-| **13** | **Wordlist Intelligence** | Generates SSID/OUI/vendor-aware candidate wordlists with scored mutations and optional export. |
-| **14** | **Capture Health Checker** | Validates `.cap` / `.pcapng` / `.22000` capture integrity, duplicate records, and corrupt entries with a health verdict. |
-| **15** | **WPS Risk Analyzer** | Estimates WPS lock-state exposure, rate-limit hints, and practical success window for WPS-enabled targets. |
-| **16** | **Channel Hopper Optimizer** | Adaptive per-channel dwell and hop-interval optimization based on live network/client pressure. |
-| **17** | **Technical intelligence** | Submenu: capture quality, 802.11 frame intel, artifact index, hashcat jobs, PMF/WPA3 table, client/interface profilers, telemetry, and the Tools 11–16 analyzers. |
+| **10** | **Internet speed** | After confirmation, measures 100 MB down and 0.5 MB of synthetic data up using Cloudflare and tests latency to 8.8.8.8. Uses the default route and includes connection setup. Incomplete transfers show as unavailable. |
+| **17** | **Technical intelligence** | Submenu: capture quality, 802.11 frame intel, artifact index, hashcat jobs, PMF/WPA3 table, client/interface profilers, telemetry, and the former Tools 11–16 analyzers. |
 | **18** | **Network hopper** | Dwell on each discovered AP channel in turn. |
-| **19** | **Generate HTML session report** | Write the current session log tree to HTML, including the assessment playbook and any sessions attached from Tools 21. |
+| **19** | **Generate HTML session report** | Preview counts and select masked (default), private or cancel. Private reports can contain names and recent log entries. |
 | **20** | **Probe SSIDs (client PNL)** | Rank SSIDs from airodump-ng **Probed ESSIDs**, including unassociated stations. The top usable name is the Evil Twin default when no broadcast target SSID is selected. |
 | **21** | **Session browser** | Browse `handshake/`, `auto_hack_sessions/`, `logs/mitm/`, and hashcat jobs. Re-validate artifacts, queue a dictionary hashcat job, or attach rows to the Tools 19 HTML report. |
 
@@ -86,23 +127,25 @@ Automated **lab-style** pipeline. Legal-use confirmation is requested once at st
 3. **Prioritization** — scores networks (clients, signal, cipher family, WPS, etc.) and shows a **prioritized table**.
 4. **Target selection** — comma-separated indices or explicit `all`; empty or invalid input cancels instead of broadening scope.
 5. **Sequential assessments** — one radio (`max_workers=1`); only networks **with observed clients**. Each worker runs **airodump** + **hcxdumptool**, **deauth** bursts (unless the playbook skips them), a **3–5 minute** capture window, then **`aircrack-ng`** / **`hashcat`** with process timeouts. **Live** status panel shows **per-target heartbeat**.
-6. **Results table** and summary statistics; artifacts under **`auto_hack_sessions/<timestamp>/`**. Recovered Wi-Fi passphrases are shown in the TUI and HTML report; file logs redact them. Store outputs securely.
+6. **Results table** and summary statistics; artifacts under **`auto_hack_sessions/<timestamp>/`**. Result tables and text and HTML summaries show recovered passphrases. Protect all stored artifacts.
 
 ### Logging, NAT, and reports
 
-- **`Logger`** writes timestamped logs under **`logs/<timestamp>/`** (main, attacks, networks, clients, evil twin, DNS, traffic helpers). Child loggers do not duplicate lines into `main.log`.
-- Recovered passphrases are **TUI / HTML only** — not appended to `main.log`.
-- **`generate_report()`** produces security-oriented **HTML** via the `reports` package.
-- MITM runs create **`logs/mitm/<timestamp>/`** (caplets, stdout/stderr, traffic/sensitive logs).
-- Lab NAT is **scoped**: `WIFIANGEL_ET_*` for Evil Twin, `WIFIANGEL_MITM_NAT` for MITM. Exit and module teardown remove those chains without flushing the host firewall.
+- Repeated HTML exports from the same session retain the previous files. Later exports receive a unique suffix. Publishing requires hard links within the report directory.
+- Each session gets a private directory and isolated logs. Owner-only access is requested for newly created reports and logs.
+- Masked HTML omits network identifiers, filenames and log text. Private HTML keeps recent events and labels. The export reads up to 500 rows and 256 KiB per log. The original files are unchanged. A partial history notice appears if either limit applies.
+- Historical files may still contain passwords. Restrict access and review them before sharing. Redaction is best effort. Raw process output for the lab and MITM dashboards is discarded.
+- Closing an idle menu does not reset the adapter or restart NetworkManager. The shutdown routine retries a failed child process or adapter recovery once for transient errors. A persistent failure gives a nonzero exit status.
 
 ---
 
 ## Requirements
 
+These requirements apply to interactive use. Offline diagnostics and reports only need Python 3.10 or newer.
+
 - **OS:** Linux with a real wireless adapter (not WSL without USB passthrough; VMs need the device passed through).
 - **Privileges:** **root** (`sudo`).
-- **Python:** 3.8+ recommended (3.10+ well tested).
+- **Python:** 3.10 or later. The launcher checks the existing virtual environment before making system changes. An incompatible environment is preserved and interactive startup stops.
 
 ### Python dependencies
 
@@ -141,6 +184,21 @@ On startup, **`app.main`** also runs **`warn_optional_missing_tools`** so you se
 
 ## Installation
 
+### Offline profile
+
+For a fresh workspace without an existing `.venv`, the following creates a dedicated environment for report viewing and tests. The marker selects the offline profile for the launcher.
+
+~~~bash
+python3 -m venv .venv
+touch .venv/.wifiangel-offline
+.venv/bin/python -m pip install -r requirements-offline.txt
+./run.sh --health --lang tr
+~~~
+
+### Original interactive environment
+
+The following installation section only applies to workspaces without the offline marker.
+
 ```bash
 git clone <repository-url>
 cd wifiangel
@@ -160,13 +218,13 @@ pip install -r requirements.txt
 
 ## Quick start
 
-From the repository root:
+`./run.sh` reuses the project virtual environment, installs Python 3.10+ when it is missing, installs `requirements.txt`, exports `VIRTUAL_ENV` and `PYTHON`, and starts the application. Report commands such as `./run.sh --home` stay read-only.
 
 ```bash
 ./run.sh
 ```
 
-Equivalent:
+Direct entry uses the system interpreter and skips launcher checks. Inside a marked offline environment, that direct entry opens the offline menu unless `WIFIANGEL_INTERACTIVE=1`.
 
 ```bash
 sudo python3 wifiangel.py
@@ -196,9 +254,25 @@ The launcher:
 | **5** | Open **Tools** submenu |
 | **6** | Run **Automated assessment workflow** |
 | **7** | Switch the capture adapter back to **managed mode** |
-| **0** | **Exit** (stops an active scan, drops lab NAT chains, restores managed mode) |
+| **0** | **Exit** (stops background work and attempts pending session recovery) |
 
-![Main menu](images/main_menu.png)
+~~~text
+╭─ WiFiAngel ──────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│ Main menu                                                                    │
+│ Adapter  wlan0                                                               │
+│ Interface mode  Managed                                                      │
+│    1  Start monitor mode                                                     │
+│    2  Start or stop network scan                                             │
+│    3  Select target network                                                  │
+│    4  Attack techniques                                                      │
+│    5  Tools                                                                  │
+│    6  Automated assessment workflow                                          │
+│    7  Switch to managed mode                                                 │
+│    0  Exit                                                                   │
+│                                                                              │
+╰──────────────────────────────────────────────────── Enter the option number ─╯
+~~~
 
 **Ctrl+C** from the main menu stops an active scan or exits / returns depending on context. Unexpected crashes exit with code **1** after the same cleanup path.
 
@@ -236,7 +310,7 @@ Evil Twin lab AP status, DHCP clients, and scoped `WIFIANGEL_ET_*` NAT:
 
 ![Evil Twin](images/evil_twin.png)
 
-MITM dashboard (Bettercap traffic digest, ARP clients, scoped `WIFIANGEL_MITM_NAT`). Ctrl+C stops the session.
+The historical dashboard image predates privacy mode. Raw message contents are disabled.
 
 ![MITM dashboard](images/mitm_dashboard.png)
 
@@ -244,7 +318,22 @@ MITM dashboard (Bettercap traffic digest, ARP clients, scoped `WIFIANGEL_MITM_NA
 
 Option **5** opens diagnostics, RF helpers, HTML report, probe SSIDs, and the session browser.
 
-![Tools menu](images/tools.png)
+~~~text
+╭─ WiFiAngel · Tools ──────────────────────────────────────────────────────────╮
+│ Connection                            Analysis                               │
+│  1  Wi-Fi adapter                      2  Network statistics                 │
+│  4  MAC address                        3  Client history                     │
+│  9  Bluetooth & IoT                    5  Signal history                     │
+│ 10  Internet speed                     6  Channel usage                      │
+│                                        7  Security audit                     │
+│                                                                              │
+│ Advanced                              Reports                                │
+│  8  Hidden SSIDs                      19  Export HTML                        │
+│ 17  Technical intelligence            21  Session browser                    │
+│ 18  Network hopper                                                           │
+│ 20  Probe SSIDs                                                              │
+╰─────────────────────────────────────────────────────────────── 0  Main menu ─╯
+~~~
 
 Capture NIC vs optional second **Evil Twin AP** NIC:
 
@@ -260,19 +349,51 @@ PMF / WPA3 compatibility table:
 
 Network statistics and associated clients:
 
-![Network statistics](images/network_statistics.png)
+~~~text
+Session history · Seen = distinct clients
+                          Network statistics · 1–4 / 4
+
+ Network                           Ch  dBm Seen Packets       Security  Updated
+ ──────────────────────────────────────────────────────────────────────────────
+ Lab-WPA2                           6  -42    2    1840  WPA2/CCMP/PSK 12:04:11
+ Lab-WPA3                          36  -51    1     220  WPA3/CCMP/SAE 12:04:11
+ Lab-Guest                          1  -38    0      12           OPEN 12:04:11
+ Lab-WPS                           11  -47    1     640  WPA2/CCMP/PSK 12:04:11
+
+                            Client history · 1–4 / 4
+
+ Network                                                        Observed client
+ ──────────────────────────────────────────────────────────────────────────────
+ Lab-WPA2                                                     11:22:33:44:55:01
+ Lab-WPA2                                                     11:22:33:44:55:02
+ Lab-WPA3                                                     11:22:33:44:55:03
+ Lab-WPS                                                      11:22:33:44:55:04
+
+~~~
 
 Probe SSIDs from airodump-ng **Probed ESSIDs** (Evil Twin default SSID source):
 
 ![Probe SSIDs](images/probe_ssids.png)
 
-Session browser: handshake, auto-hack, MITM, and hashcat rows; re-validate, queue hashcat, or attach to the HTML report.
+The session browser keeps row numbers visible and collapses the date and kind columns on smaller terminals. It uses a cached list. Press n or p to change pages, / to filter by date or label and 1 to refresh. Option 6 reviews, removes or clears report attachments.
 
-![Session browser](images/session_browser.png)
+~~~text
+                    Sessions
+    ╷            ╷        ╷           ╷
+  # │ Date       │ Kind   │ Label     │ Status
+╶───┼────────────┼────────┼───────────┼────────╴
+  1 │ 2026-05-09 │ report │ Example 1 │ saved
+  2 │ 2026-05-09 │ report │ Example 2 │ saved
+  3 │ 2026-05-09 │ report │ Example 3 │ saved
+    ╵            ╵        ╵           ╵
+3 sessions · 1/1  n next  p previous  / filter
+1 Refresh  2 Details  3 Re-validate  4 Queue  5 Attach
+6 Manage attachments  0 Back
+~~~
 
 ### Automated assessment
 
-Option **6** ranks networks, runs sequential per-target capture, and prints results. Passphrases appear in the TUI; file logs redact them.
+Option **6** ranks networks, runs sequential per-target capture, and prints results. Saved summaries show recovered passphrases.
 
 ![Automated assessment](images/automated_assessment.png)
 
@@ -280,7 +401,7 @@ Option **6** ranks networks, runs sequential per-target capture, and prints resu
 
 1. Choose adapter at startup (if prompted).
 2. **1** — monitor mode (or rely on **2** to auto-enable when scanning).
-3. **2** — run scan; press **Enter** when done reviewing the live table.
+3. **2** — toggle the live view. Enter alone is an invalid selection.
 4. **3** — pick target AP (playbook recommends the next module).
 5. **4** — run a specific attack or lab module.
 
@@ -292,7 +413,7 @@ Default paths are defined in **`config/defaults.py`**: `wordlists/1mil-AD-passwo
 
 ## Screenshots
 
-Every TUI panel captured for this README (lab sample data, not a live RF session). Regenerate with `python3 scripts/capture_tui_screens.py`.
+The PNG gallery contains illustrative historical screens. The menu examples above use the shared Rich renderers with sample data.
 
 | Screen | File |
 |--------|------|
@@ -316,7 +437,7 @@ Every TUI panel captured for this README (lab sample data, not a live RF session
 | Select target | `images/select_target.png` |
 | Automated assessment | `images/automated_assessment.png` |
 
-These same files are shown in [Using the application](#using-the-application).
+See [Using the application](#using-the-application) for current text examples.
 
 ---
 
@@ -358,6 +479,20 @@ These same files are shown in [Using the application](#using-the-application).
 ---
 
 ## Development
+
+The offline checks run in both terminal themes with warnings treated as errors. They use synthetic data and simulated system results. They do not require an adapter. Use a Python environment with pytest and Rich.
+
+~~~bash
+bash scripts/check_offline.sh
+~~~
+
+The browser check uses a synthetic export in Chromium at 320, 768 and 1280 pixels. It exercises both color schemes, filtering, keyboard focus and print rendering. It needs Node.js, Playwright Core and Chromium. Use the PLAYWRIGHT_MODULE and CHROMIUM environment variables for nonstandard installation paths.
+
+~~~bash
+PYTHON=.venv/bin/python node scripts/check_report.cjs
+~~~
+
+Full project suite (requires additional dependencies outside the offline profile)
 
 ```bash
 python -m pytest

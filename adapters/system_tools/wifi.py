@@ -93,6 +93,7 @@ class WiFiAdapterManager:
     ):
         self.runner = runner
         self.sleep = sleep
+        self.pending_restore: dict[str, str] = {}
         self._sys_class_net = sys_class_net or Path("/sys/class/net")
 
     def list_wireless_interfaces(self) -> List[str]:
@@ -138,6 +139,7 @@ class WiFiAdapterManager:
             return None
         result = self.runner.run(
             ["iw", "dev", interface, "info"],
+            timeout=5,
             capture_output=True,
         )
         if result.returncode != 0:
@@ -154,11 +156,27 @@ class WiFiAdapterManager:
         return str(interface).endswith("mon")
 
     def start_monitor_mode(self, interface: str) -> str:
-        self.runner.run(["systemctl", "stop", "NetworkManager"], stdout=subprocess.PIPE)
-        self.sleep(1)
+        # Do not stop host-wide services or touch an existing monitor.
+        current = self.get_interface_type(interface)
+        if current == "monitor":
+            return interface
+        if current != "managed" or (self._sys_class_net / f"{interface}mon").exists():
+            raise RuntimeError("Cannot safely identify the original adapter state")
+        self.pending_restore[interface] = interface
+        try:
+            changed = self._change_mode(interface)
+        except (OSError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt):
+            if (self._sys_class_net / f"{interface}mon").is_dir():
+                self.pending_restore[f"{interface}mon"] = self.pending_restore.pop(interface)
+            elif self.get_interface_type(interface) == "managed":
+                self.pending_restore.pop(interface, None)
+            raise
+        self.pending_restore.pop(interface, None)
+        self.pending_restore[changed] = interface
+        return changed
 
-        self.runner.run(["airmon-ng", "check", "kill"], stdout=subprocess.PIPE)
-        self.runner.run(["airmon-ng", "start", interface], stdout=subprocess.PIPE)
+    def _change_mode(self, interface: str) -> str:
+        self.runner.run(["airmon-ng", "start", interface], stdout=subprocess.PIPE, timeout=15, check=True)
 
         net_base = self._sys_class_net
         mon_suffixed = f"{interface}mon"
@@ -169,50 +187,38 @@ class WiFiAdapterManager:
             self.sleep(0.2)
             if (net_base / mon_suffixed).is_dir():
                 return mon_suffixed
-            found = self.find_monitor_interface()
-            if found and (net_base / found).is_dir() and found != interface:
-                return found
-
-        found = self.find_monitor_interface()
-        if found and (net_base / found).is_dir():
-            return found
-
-        if (net_base / mon_suffixed).is_dir():
-            return mon_suffixed
-
-        if not (net_base / interface).is_dir():
-            mon_names: List[str] = []
-            for entry in net_base.iterdir():
-                try:
-                    if (
-                        entry.is_dir()
-                        and (entry / "wireless").is_dir()
-                        and entry.name.endswith("mon")
-                    ):
-                        mon_names.append(entry.name)
-                except OSError:
-                    continue
-            if mon_names:
-                return sorted(mon_names)[0]
-
         if self.is_monitor_mode(interface) and (net_base / interface).is_dir():
             return interface
 
-        self.runner.run(["systemctl", "start", "NetworkManager"], stdout=subprocess.PIPE)
         raise RuntimeError(f"Could not enable monitor mode on {interface}")
 
     def set_managed_mode(self, interface: str, *, restart_network_manager: bool = True) -> str:
-        self.runner.run(["airmon-ng", "stop", interface], stdout=subprocess.PIPE)
-        managed_interface = managed_name_from_monitor(interface)
+        original = self.pending_restore.get(interface, managed_name_from_monitor(interface))
+        state = self.get_interface_type(interface)
+        if state is None and self.get_interface_type(original) != "managed":
+            raise RuntimeError("Unable to establish adapter state")
+        if state not in (None, "managed", "monitor"):
+            raise RuntimeError("Unexpected adapter state. No change made.")
+        if state == "monitor":
+            result = self.runner.run(["airmon-ng", "stop", interface], capture_output=True, timeout=15)
+            if not result.ok and self.get_interface_type(original) != "managed":
+                raise RuntimeError(f"Could not restore {original}")
+        if self.get_interface_type(original) != "managed" or (
+            interface != original and self.get_interface_type(interface) == "monitor"
+        ):
+            raise RuntimeError(f"Managed mode not verified on {original}")
+        self.pending_restore.pop(interface, None)
+        return original
 
-        self.set_link_down(managed_interface)
-        self.runner.run(["iw", managed_interface, "set", "type", "managed"], stdout=subprocess.PIPE)
-        self.set_link_up(managed_interface)
-
-        if restart_network_manager:
-            self.runner.run(["systemctl", "restart", "NetworkManager"], stdout=subprocess.PIPE)
-
-        return managed_interface
+    def restore_session(self) -> None:
+        errors = []
+        for name in list(self.pending_restore):
+            try:
+                self.set_managed_mode(name)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                errors.append(str(exc))
+        if errors:
+            raise RuntimeError(", ".join(errors))
 
     def set_link_down(self, interface: str) -> None:
         self.runner.run(

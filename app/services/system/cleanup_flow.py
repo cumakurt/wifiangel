@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 
 _AUTO_HACK_PROCESSES = (
     "airodump-ng",
@@ -19,8 +21,9 @@ def run_auto_hack_cleanup(app) -> None:
         if runner is not None:
             runner.kill_processes(_AUTO_HACK_PROCESSES)
         app.logger.info("Auto hack cleanup completed")
-    except Exception as exc:
-        app.logger.error(f"Error during cleanup: {str(exc)}")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        app._recovery_failed = True
+        app.logger.error(f"Error during cleanup: {exc}")
 
 
 def run_kill_processes(app, process_names) -> None:

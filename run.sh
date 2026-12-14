@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
-# WiFiAngel launcher: detect Linux family, install required packages, reuse .venv, exec wifiangel.py.
+# WiFiAngel launcher: reuse .venv, install Python and requirements when missing, exec wifiangel.py.
 # The TUI requires root at runtime (airmon-ng / hostapd). Root is used for package install and for that exec.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export WIFIANGEL_REPORT_ROOT="$ROOT"
+# Report flags stay read-only. A bare ./run.sh prepares Python and opens the application.
+if [[ "$#" -gt 0 ]]; then
+  if [[ -f "$ROOT/.venv/.wifiangel-offline" && ! -x "$ROOT/.venv/bin/python" ]]; then
+    printf '%s\n' "Offline environment unavailable. Use python3 wifiangel.py --offline." >&2
+    exit 1
+  fi
+  if [[ -x "$ROOT/.venv/bin/python" ]]; then
+    exec "$ROOT/.venv/bin/python" -B "$ROOT/wifiangel.py" "$@"
+  fi
+  exec python3 -B "$ROOT/wifiangel.py" "$@"
+fi
 cd "$ROOT"
 export PATH="/usr/local/sbin:/usr/sbin:/sbin:${PATH}"
 
@@ -212,7 +224,7 @@ python_bin() {
 python_ok() {
   local py="$1"
   [[ -n "$py" ]] || return 1
-  "$py" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null
+  "$py" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
 }
 
 venv_ok() {
@@ -261,7 +273,7 @@ role_commands() {
 
 role_label() {
   case "$1" in
-    python) echo "Python 3.8+" ;;
+    python) echo "Python 3.10+" ;;
     venv) echo "Python venv module" ;;
     aircrack) echo "aircrack-ng (airmon-ng, airodump-ng, aireplay-ng)" ;;
     hashcat) echo "hashcat" ;;
@@ -478,15 +490,25 @@ file_hash() {
   fi
 }
 
+environment_valid() {
+  [[ -x "$VENV/bin/python" && -f "$VENV/pyvenv.cfg" ]] || return 1
+  "$VENV/bin/python" -IB -c '
+import importlib.util, sys
+from pathlib import Path
+cfg = Path(sys.prefix, "pyvenv.cfg").read_text()
+version = next((line.split("=",1)[1].strip() for line in cfg.splitlines() if line.startswith("version =")), "")
+current = ".".join(map(str,sys.version_info[:2]))
+sys.exit(0 if version.startswith(current+".") and importlib.util.find_spec("pip") else 1)' 2>/dev/null
+}
+
 setup_environment() {
   local py
   py="$(python_bin)"
-  python_ok "$py" || die "Python 3.8+ is required."
+  python_ok "$py" || die "Python 3.10+ is required."
   venv_ok || die "Python venv module is missing (install python3-venv)."
 
-  if [[ -e "$VENV" && ! -x "$VENV/bin/python" ]]; then
-    err "[!] Virtual environment is invalid; recreating"
-    rm -rf "$VENV"
+  if [[ -e "$VENV" ]] && ! environment_valid; then
+    die "Python environment is inconsistent. Existing files preserved. Offline reports remain available."
   fi
   if [[ -d "$VENV" && ! -w "$VENV" && "$(id -u)" -ne 0 ]]; then
     die ".venv is not writable. Fix ownership or remove it, then re-run."
@@ -537,20 +559,41 @@ detect_entrypoint() {
   [[ -f "$ENTRYPOINT" ]] || die "Entrypoint not found: wifiangel.py"
 }
 
+use_project_python() {
+  export VIRTUAL_ENV="$VENV"
+  export PYTHON="$VENV/bin/python"
+  export PATH="$VENV/bin:/usr/local/sbin:/usr/sbin:/sbin:${PATH}"
+  export WIFIANGEL_INTERACTIVE=1
+  if [[ -n "${PYTHONHOME:-}" ]]; then
+    unset PYTHONHOME
+  fi
+  hash -r 2>/dev/null || true
+}
+
 run_application() {
   detect_entrypoint
+  use_project_python
+  log "[+] Using Python environment: $PYTHON"
   log "[+] Starting application"
   if [[ "$(id -u)" -eq 0 ]]; then
-    exec "$VENV/bin/python" "$ENTRYPOINT"
+    exec "$PYTHON" -B "$ENTRYPOINT"
   fi
   if ! need_cmd sudo; then
     die "WiFiAngel requires root at runtime. Install sudo or re-run as root."
   fi
-  exec sudo -- "$VENV/bin/python" "$ENTRYPOINT"
+  exec sudo \
+    VIRTUAL_ENV="$VIRTUAL_ENV" \
+    PYTHON="$PYTHON" \
+    WIFIANGEL_INTERACTIVE=1 \
+    WIFIANGEL_REPORT_ROOT="$WIFIANGEL_REPORT_ROOT" \
+    -- "$PYTHON" -B "$ENTRYPOINT"
 }
 
 main() {
   [[ "$(uname -s)" == "Linux" ]] || die "This application only runs on Linux."
+  if [[ -e "$VENV" ]] && ! environment_valid; then
+    die "Python environment mismatch. No system changes made. Use --health for diagnostics or --offline for reports."
+  fi
   detect_distro
   detect_package_manager
   install_system_dependencies

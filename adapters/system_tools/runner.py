@@ -7,10 +7,12 @@ easier without changing every feature at once.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import shlex
 import shutil
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Lock
 from typing import Iterable, Mapping, Optional, Sequence, Union
 
 _PROCESS_WAIT_TIMEOUT = 2.0
@@ -38,6 +40,8 @@ class CommandRunner:
     def __init__(self, dry_run: bool = False, logger=None):
         self.dry_run = dry_run
         self.logger = logger
+        self._children = set()
+        self._lock = Lock()
 
     def which(self, command: str) -> Optional[str]:
         return shutil.which(command)
@@ -55,7 +59,7 @@ class CommandRunner:
         check: bool = False,
     ) -> CommandResult:
         args = self._normalize(command)
-        self._log("debug", f"run: {self.format(args)}")
+        self._log("debug", f"run: {args[0]}")
 
         if self.dry_run:
             return CommandResult(args=args, returncode=0, dry_run=True)
@@ -90,7 +94,7 @@ class CommandRunner:
         timeout: Optional[float] = None,
     ) -> str:
         args = self._normalize(command)
-        self._log("debug", f"check_output: {self.format(args)}")
+        self._log("debug", f"check_output: {args[0]}")
 
         if self.dry_run:
             return ""
@@ -110,7 +114,7 @@ class CommandRunner:
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[subprocess.Popen]:
         args = self._normalize(command)
-        self._log("debug", f"popen: {self.format(args)}")
+        self._log("debug", f"popen: {args[0]}")
 
         if self.dry_run:
             return None
@@ -127,14 +131,44 @@ class CommandRunner:
         if universal_newlines is not None:
             kwargs["universal_newlines"] = universal_newlines
 
-        return subprocess.Popen(list(args), **kwargs)
+        proc = subprocess.Popen(list(args), **kwargs)
+        with self._lock:
+            self._children = {p for p in self._children if p.poll() is None}
+            self._children.add(proc)
+        return proc
 
     def kill_processes(self, process_names: Iterable[str], *, force: bool = True) -> None:
-        """Stop processes by exact comm name (not a command-line substring)."""
-        for process_name in process_names:
-            self.run(["pkill", "-x", process_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if force:
-                self.run(["pkill", "-9", "-x", process_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        """Only signal live child handles created by this runner."""
+        names = set(process_names)
+        if names:
+            self._stop_children(names, force)
+
+    def close(self) -> None:
+        """Try every owned child, retaining failed handles for a later retry."""
+        self._stop_children(None, True)
+
+    def _stop_children(self, names: set[str] | None, force: bool) -> None:
+        with self._lock:
+            children = list(self._children)
+        failures = 0
+        for child in children:
+            if names is not None and Path(child.args[0]).name not in names:
+                continue
+            try:
+                if child.poll() is None:
+                    if force:
+                        terminate_process(child)
+                    else:
+                        child.terminate()
+                if child.poll() is not None:
+                    with self._lock:
+                        self._children.discard(child)
+                elif force:
+                    failures += 1
+            except (OSError, subprocess.SubprocessError):
+                failures += 1
+        if failures:
+            raise RuntimeError(f"Could not confirm termination of {failures} session process(es)")
 
     def set_wireless_channel(self, interface: str, channel: int | str) -> CommandResult:
         channel_s = str(channel)
@@ -174,9 +208,8 @@ def terminate_process(process: Optional[subprocess.Popen], *, timeout: float = _
             return
         process.terminate()
         process.wait(timeout=timeout)
-    except Exception:
-        try:
-            process.kill()
-            process.wait(timeout=1)
-        except Exception:
-            pass
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=1)
+    except ProcessLookupError:
+        process.poll()
