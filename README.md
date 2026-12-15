@@ -326,6 +326,8 @@ While a scan is running, the same menu shows a `LIVE` banner and the **Networks 
 
 Option **3** lists discovered APs with the playbook module id in the **Next** column, then the **Assessment playbook** for the chosen BSSID.
 
+The playbook also carries a **Defender view** row. For the recommended module it shows what the activity looks like to the network operator, how a WIDS/IDS can detect it, and which configuration change removes the exposure. The mapping is static (`app/defense.py`), contains no target data, and is available for every playbook module, including WEP, 802.1X, Evil Twin and WPA3-SAE.
+
 ![Select target](images/select_target.png)
 
 ### Attack techniques
@@ -333,6 +335,14 @@ Option **3** lists discovered APs with the playbook module id in the **Next** co
 Option **4** opens the attack list. The target banner shows AKM, capture mode, and the recommended next module.
 
 ![Attack techniques](images/Attack_techniques.png)
+
+Menus **1–10** cover the original paths (handshake, deauth, PMKID, dictionary, hybrid, WPS, Evil Twin, MITM, hashcat jobs, EAP lab AP). Menus **11–13** add the newer lab modules:
+
+| Option | Module | First steps |
+|--------|--------|-------------|
+| **11** | WEP PTW / ARP replay | Select a WEP target, keep the capture radio in monitor mode, and run the module. It locks the target channel, sends fake authentication, keeps a single bounded ARP replay window open while IVs accumulate, and then runs the PTW crack. A key is only reported when it validates; otherwise the `handshake/wep/` capture is kept for a retry. |
+| **12** | EAP/MSCHAPv2 lab capture + crack | First produce an EAP lab capture with **Attack 10** and a lab client, then choose this module, pick the capture and a wordlist. It extracts the MSCHAPv2 exchange, writes owner-only evidence under `handshake/eap/`, and runs `asleap` or John the Ripper offline. Nothing is transmitted and no real 802.1X network is contacted. |
+| **13** | WPA3/SAE capture + downgrade lab | Submenu. **1** runs a passive SAE/PMKID capture on the target channel and only reports success when the converted hash contains the target AP. **2** starts a local PSK-only `hostapd` AP with the selected transition-mode SSID and channel after an explicit confirmation, shows what to watch for, and removes its temporary config when it stops. |
 
 Deauthentication is a submenu: broadcast to all associated clients, or a single client MAC. Both lock the radio to the target channel first and report a round as complete only when `aireplay-ng` returned success.
 
@@ -381,6 +391,11 @@ Option **5** opens diagnostics, RF helpers, HTML report, probe SSIDs, and the se
 Capture NIC vs optional second **Evil Twin AP** NIC. **Show adapter info** also prints read-only `rfkill` and `iw reg get` state plus the bands reported by `iw phy`, so a blocked radio, an unexpected regulatory domain or a missing **6 GHz** capability is visible without leaving the TUI.
 
 ![Wi-Fi adapter](images/wifi_adapter.png)
+
+Two tools are defensive and read-only:
+
+- **22 Rogue AP detector** analyzes the scan snapshot (plus a bounded live sniff when the radio is in monitor mode): duplicate SSIDs from several BSSIDs, an open clone of a secured SSID, locally administered AP MACs, probed SSIDs advertised by many BSSIDs, WPS on open networks and deauth floods. Findings are severity-ranked and logged. An empty result is not proof of a clean RF environment.
+- **17 → 16 WPS PIN and lockout checker** derives the well-known default PIN candidates from a target BSSID and summarizes a `reaver` log (rate limiting, wait time, progress). It never starts a scan or an attack.
 
 Technical intelligence submenu (quality, frames, artifacts, PMF/WPA3, profilers):
 
@@ -450,7 +465,7 @@ Option **6** ranks networks, runs sequential per-target capture, and prints resu
 
 ### Wordlists
 
-Default paths are defined in **`config/defaults.py`**: `wordlists/1mil-AD-passwords.txt`, with a fallback hint to `/usr/share/wordlists/rockyou.txt`. Dictionary and automated assessment flows prompt or fall back if files are missing.
+Default paths are defined in **`config/defaults.py`**: `wordlists/1mil-AD-passwords.txt`, with a fallback hint to `/usr/share/wordlists/rockyou.txt`. Dictionary, automated assessment and the EAP lab crack prompt or fall back if files are missing.
 
 ---
 
@@ -480,7 +495,7 @@ The PNG gallery contains illustrative historical screens. The menu examples abov
 | Select target | `images/select_target.png` |
 | Automated assessment | `images/automated_assessment.png` |
 
-See [Using the application](#using-the-application) for current text examples.
+See [Using the application](#using-the-application) for current text examples. The modules added most recently (WEP, EAP lab crack, SAE, rogue AP detector, WPS PIN checker) are documented as text examples only; the PNG gallery has not been regenerated for them.
 
 ---
 
@@ -544,7 +559,7 @@ Full project suite (requires additional dependencies outside the offline profile
 python -m pytest
 ```
 
-The suite includes regression coverage for the safety guarantees above: PMKID target matching, recursive capture discovery, radio serialization, bounded tool output, corrupt job-store refusal, Evil Twin mode rollback and band-aware channels, portal bounds, and netmask-aware MITM ranges. All of it runs offline with mocked tools.
+The suite includes regression coverage for the safety guarantees above: PMKID target matching, recursive capture discovery, radio serialization, bounded tool output, corrupt job-store refusal, Evil Twin mode rollback and band-aware channels, portal bounds, and netmask-aware MITM ranges. The newer modules add their own cases: WEP command construction and key validation, SAE target matching and downgrade config, MSCHAPv2 payload parsing and evidence permissions, rogue AP rules, WPS checksum/PIN derivation, the 6 GHz band model, and defender-guidance coverage for every playbook module (467 tests at the time of writing). All of it runs offline with mocked tools.
 
 Refresh README screenshots (needs Chromium + ImageMagick):
 
