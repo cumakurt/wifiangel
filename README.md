@@ -191,6 +191,9 @@ These behaviors are covered by regression tests and hold even when a tool misbeh
 | Input bounds | Portal bodies, stored hits and concurrent connections, MITM host ranges, and log reads are all bounded. |
 | Untrusted names | SSIDs, ciphers and vendor strings from the air are rendered as literal text, so a beacon named `[/]` cannot raise a markup error or abort a module. |
 | Symlink containment | Session discovery and artifact indexing skip symlinks, so a link inside `handshake/` cannot point exports or hashes at a directory outside the capture tree. |
+| Bounded restarts | Evil Twin stops with a message after 5 failed `hostapd`/`dnsmasq` restarts (2 s doubling to 30 s) instead of respawning every tick. |
+| Verified forwarding | MITM aborts before installing NAT when `sysctl net.ipv4.ip_forward=1` fails, so "sharing on" is never printed for a non-forwarding host. |
+| Report publishing | Exports fall back to an exclusive owner-only write on filesystems without hard links (FAT/exFAT, some network mounts). |
 | Bounded reads | Logs, captures, manifests, hash files and imported scans all have an explicit size or line limit. |
 | Target verification | A handshake count only verifies the target when it appears on that BSSID's row of the `aircrack-ng` table; a count for another AP is not evidence. |
 | WEP result | A WEP key is only reported when it validates as 5/13 ASCII or 10/26 hex; the capture is kept otherwise. |

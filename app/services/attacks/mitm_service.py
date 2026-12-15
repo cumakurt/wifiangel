@@ -339,7 +339,10 @@ def run_mitm_attack_impl(app) -> None:
         target_desc = f"{target_ip} - {online_hosts[target_ip]['hostname']}"
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    log_dir = Path(f"logs/mitm/{timestamp}")
+    # Keep the MITM evidence inside the session log tree so reports, evidence
+    # manifests and the bundle can find it (and so it does not depend on CWD).
+    session_root = getattr(getattr(app, "logger", None), "log_dir", None)
+    log_dir = Path(session_root) / "mitm" / timestamp if session_root else Path(f"logs/mitm/{timestamp}")
     log_dir.mkdir(parents=True, exist_ok=True)
     traffic_log = log_dir / "traffic.txt"
     http_log = log_dir / "http.log"
@@ -372,11 +375,23 @@ arp.spoof on"""
         with open("/proc/sys/net/ipv4/ip_forward", "r") as f:
             original_ip_forward = f.read().strip()
         app.console.print("[bold blue]Enabling IP forwarding...[/]")
-        subprocess.run(
+        forward = subprocess.run(
             ["sysctl", "-w", "net.ipv4.ip_forward=1"],
-            stdout=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
             timeout=5,
+            check=False,
         )
+        if forward.returncode != 0:
+            # Without forwarding the NAT is cosmetic; say so instead of
+            # continuing as if sharing worked.
+            detail = (forward.stderr or forward.stdout or "").strip()
+            app.logger.error("Enabling IPv4 forwarding failed: %s", detail)
+            app.console.print(
+                "[bold red]Could not enable IPv4 forwarding "
+                f"(sysctl returned {forward.returncode}).[/]"
+            )
+            return
         app.console.print("[bold blue]Setting up traffic forwarding rules...[/]")
         app._mitm_out_iface = selected_iface
         apply_mitm_nat(out_iface=selected_iface)
@@ -454,7 +469,8 @@ arp.spoof on"""
                                     attack_stats["clients"][ip] = {"mac": mac, "first_seen": datetime.now(), "hostname": hostname}
                                     update_traffic_log(f"New client detected: {ip} ({mac}) - pending name")
                     except (OSError, subprocess.SubprocessError) as exc:
-                        app.logger.warning("Local statistics unavailable: %s", exc)
+                        if not probe_failure_reported:
+                            app.logger.warning("Local statistics unavailable: %s", exc)
                         if not probe_failure_reported:
                             probe_failure_reported = True
                             app.console.print(

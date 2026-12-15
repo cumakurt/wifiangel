@@ -46,6 +46,8 @@ from cleanup import LAN_CIDR, apply_evil_twin_nat, remove_evil_twin_nat
 from wifi.probes import preferred_evil_twin_ssid, probe_stats_from_app
 
 
+_MAX_SERVICE_RESTARTS = 5
+_MAX_RESTART_DELAY = 30.0
 _DNS_LOG_READ_LIMIT = 64 * 1024
 _DNS_ROW_LIMIT = 25
 _CONNTRACK_CACHE_SECONDS = 4.0
@@ -552,6 +554,7 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
             clients_connected = {}
             tcp_connections: list[tuple[str, str, str]] = []
             tcp_poll = {"last": 0.0}
+            restarts = {"count": 0, "delay": 2.0, "next": 0.0}
             dns_state = {"offset": 0, "rows": []}
             conntrack_cache = {"last": 0.0, "bytes": {}}
             isolation_check = evaluate_isolation_check([], {}, isolated=isolate_clients)
@@ -585,9 +588,29 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
                 else:
                     security_str = f"WPA2-PSK {escape_markup(wpa_passphrase)}" if use_wpa2 else "Open"
                 ap_status = "[bold green]Active"
-                if hostapd_proc.poll() is not None or dnsmasq_proc.poll() is not None:
+                now = time.time()
+                crashed = hostapd_proc.poll() is not None or dnsmasq_proc.poll() is not None
+                if crashed and restarts["count"] >= _MAX_SERVICE_RESTARTS:
+                    # A broken configuration used to respawn every second until
+                    # the operator noticed; stop and say why instead.
+                    ap_status = "[bold red]Stopped"
+                    app.logger.log_evil_twin(
+                        "Service keeps crashing; restart limit reached", error=True
+                    )
+                    app.console.print(
+                        "[bold red]hostapd/dnsmasq stopped repeatedly; giving up after "
+                        f"{_MAX_SERVICE_RESTARTS} restarts. Check {log_dir}.[/]"
+                    )
+                    app._recovery_failed = True
+                    break
+                if crashed and now >= restarts["next"]:
+                    restarts["count"] += 1
+                    restarts["next"] = now + restarts["delay"]
+                    restarts["delay"] = min(restarts["delay"] * 2, _MAX_RESTART_DELAY)
                     ap_status = "[bold red]Error"
-                    app.logger.log_evil_twin("Service crashed, attempting restart")
+                    app.logger.log_evil_twin(
+                        f"Service crashed, restart {restarts['count']}/{_MAX_SERVICE_RESTARTS}"
+                    )
                     if hostapd_proc.poll() is not None:
                         hostapd_proc = _restart_private_child(
                             app,
@@ -602,9 +625,10 @@ def run_evil_twin_attack_impl(app, mode: str = "psk") -> None:
                             ["dnsmasq", "-C", str(dnsmasq_path), "-d"],
                         )
                         original_settings["dnsmasq_proc"] = dnsmasq_proc
+                elif crashed:
+                    ap_status = "[bold red]Waiting to restart"
                 status_table.add_row(ssid, str(channel), security_str, ap_status, time_str)
 
-                now = time.time()
                 if now - tcp_poll["last"] >= 5.0:
                     tcp_poll["last"] = now
                     try:

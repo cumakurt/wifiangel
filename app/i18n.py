@@ -136,7 +136,7 @@ TURKISH: dict[str, str] = {
     "nothing executes; commands are recorded": "hiçbir şey çalıştırılmaz; komutlar kaydedilir",
     # Attack menu.
     "WPA / WPA2 / WPA3 handshake capture": "WPA / WPA2 / WPA3 el sıkışma yakalama",
-    "Deauthentication attack": "Kimlik doğrulama kesme saldırısı",
+    "Deauthentication attack": "Bağlantı kesme (deauth) saldırısı",
     "PMKID capture": "PMKID yakalama",
     "Dictionary attack": "Sözlük saldırısı",
     "Hybrid (handshake + PMKID)": "Hibrit (el sıkışma + PMKID)",
@@ -171,7 +171,7 @@ TURKISH: dict[str, str] = {
     "Security audit": "Güvenlik denetimi",
     "Hidden SSIDs": "Gizli SSID'ler",
     "Technical intelligence": "Teknik istihbarat",
-    "Network hopper": "Ağ atlatıcı",
+    "Network hopper": "Kanal gezdirici",
     "Probe SSIDs": "Yoklama SSID'leri",
     "Rogue AP detector": "Sahte AP dedektörü",
     "Import external scan": "Harici taramayı içe aktar",
@@ -195,7 +195,7 @@ TURKISH: dict[str, str] = {
     "Capture health checker": "Yakalama sağlık denetleyicisi",
     "WPS risk analyzer": "WPS risk analizcisi",
     "Channel Hopper Optimizer": "Kanal atlatıcı optimize edici",
-    "WPS PIN and lockout checker": "WPS PIN ve kilit denetleyicisi",
+    "WPS PIN and lockout checker": "WPS PIN ve kilitlenme denetleyicisi",
 }
 
 # Fixed report vocabulary. Target data (SSIDs, addresses, notes, log text) is

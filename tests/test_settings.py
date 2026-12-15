@@ -284,3 +284,48 @@ def test_main_applies_the_resolved_settings(monkeypatch, tmp_path):
     assert captured["logs_root"] == Path("custom")
     assert captured["command_timeout"] == 42.0
     assert captured.get("ran") is True
+
+
+def test_fallback_parser_matches_tomllib_on_tricky_input(tmp_path):
+    """Python 3.10 parity: quoted '#', escapes, duplicate keys, booleans."""
+    from config import settings as module
+
+    path = tmp_path / "tricky.toml"
+    path.write_text(
+        '[wifiangel]\nlogs_root = "logs#lab"  # comment\n'
+        'theme = "light"\n'
+        'command_timeout_seconds = 20.5\n',
+        encoding="utf-8",
+    )
+    reference = load_settings(path=path, env={})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "tomllib", None)
+        fallback = load_settings(path=path, env={})
+    assert fallback.as_dict() == reference.as_dict()
+    assert fallback.logs_root == Path("logs#lab")
+
+
+def test_fallback_parser_rejects_duplicate_and_uppercase_boolean(tmp_path):
+    from config import settings as module
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "tomllib", None)
+        duplicate = tmp_path / "dup.toml"
+        duplicate.write_text('[wifiangel]\nlogs_root = "a"\nlogs_root = "b"\n', encoding="utf-8")
+        with pytest.raises(ConfigError, match="Duplicate key"):
+            load_settings(path=duplicate, env={})
+        uppercase = tmp_path / "upper.toml"
+        uppercase.write_text("[wifiangel]\ndry_run = TRUE\n", encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_settings(path=uppercase, env={})
+
+
+def test_fallback_parser_decodes_escapes(tmp_path):
+    from config import settings as module
+
+    path = tmp_path / "esc.toml"
+    path.write_text('[wifiangel]\nlogs_root = "lab\\tsession"\n', encoding="utf-8")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "tomllib", None)
+        settings = load_settings(path=path, env={})
+    assert settings.logs_root == Path("lab\tsession")

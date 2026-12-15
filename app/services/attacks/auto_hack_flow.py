@@ -8,6 +8,7 @@ import time
 
 from adapters.system_tools import terminate_process
 from app.safety import sanitize_filename
+from app.services.attacks.capture_guard import CaptureGuard
 from app.services.attacks.handshake_engine import pmkid_file_contains_bssid
 from attacks.commands import (
     aircrack_check,
@@ -222,9 +223,26 @@ def run_auto_hack_single_network(app, bssid, network, session_dir, wordlist, att
         next_deauth = 0.0
         app.logger.info(f"Minimum capture time for {ssid}: {min_capture_time} seconds")
 
+        guard = CaptureGuard(app)
+        guard.start()
         while True:
             current_time = time.time()
             elapsed_time = current_time - capture_start_time
+
+            # A killed capture tool or a radio that left monitor mode must end
+            # the worker instead of it running on for the whole window.
+            if dump_proc.poll() is not None:
+                result["status_message"] = "[yellow]Capture tool exited[/]"
+                app.logger.warning(f"airodump-ng exited early for {ssid}; stopping the worker")
+                break
+            if guard.lost():
+                result["status_message"] = "[red]Adapter changed[/]"
+                app.logger.warning(f"Adapter changed during {ssid}: {guard.failure_reason()}")
+                break
+            if guard.expired():
+                result["status_message"] = "[yellow]Scope limit reached[/]"
+                app.logger.info(f"Scope time limit reached during {ssid}")
+                break
 
             if elapsed_time < min_capture_time:
                 time_remaining = min_capture_time - elapsed_time
@@ -284,8 +302,10 @@ def run_auto_hack_single_network(app, bssid, network, session_dir, wordlist, att
         # are never active on the same interface at the same time.
         terminate_process(dump_proc, timeout=2)
         dump_proc = None
+        # No further radio work once the adapter is gone or the window closed.
+        stopped_early = guard.lost() or guard.expired()
 
-        if not pmkid_found:
+        if not pmkid_found and not stopped_early:
             _report_attack(time.time() - capture_start_time, "PMKID phase (hcxdumptool)")
             pmkid_found = _run_pmkid_phase(app, pmkid_pcapng, pmkid_22000, bssid, channel)
             if pmkid_found:
@@ -370,6 +390,9 @@ def run_auto_hack_single_network(app, bssid, network, session_dir, wordlist, att
             "pmkid_file": None,
         }
     finally:
+        # ``guard`` only exists once the capture phase started.
+        if guard := locals().get("guard"):
+            guard.stop()
         if attack_progress is not None:
             with attack_progress["lock"]:
                 attack_progress["active"].pop(bssid, None)

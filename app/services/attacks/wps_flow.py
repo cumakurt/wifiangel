@@ -29,20 +29,24 @@ WPS_ATTEMPT_TIMEOUT_SECONDS = 60
 WPS_OUTPUT_QUEUE_MAX = 1000
 
 
-def reaver_pin_command(interface: str, bssid: str, pin: str, *, timeout_seconds: int) -> list[str]:
-    """Build the reaver argv for one PIN attempt."""
-    return [
-        "reaver",
-        "-i",
-        str(interface),
-        "-b",
-        str(bssid),
-        "-p",
-        str(pin),
-        "-T",
-        str(int(timeout_seconds)),
-        "-vv",
-    ]
+def reaver_pin_command(
+    interface: str,
+    bssid: str,
+    pin: str,
+    *,
+    timeout_seconds: int,
+    channel: int | None = None,
+) -> list[str]:
+    """Build the reaver argv for one PIN attempt.
+
+    ``-c`` pins the channel: without it reaver hops, so the channel the caller
+    locked (and the target it selected) would not be the one being attacked.
+    """
+    command = ["reaver", "-i", str(interface), "-b", str(bssid)]
+    if channel is not None and int(channel) > 0:
+        command.extend(["-c", str(int(channel))])
+    command.extend(["-p", str(pin), "-T", str(int(timeout_seconds)), "-vv"])
+    return command
 
 
 def attempt_plan(candidates, max_attempts: int) -> tuple[str, ...]:
@@ -250,6 +254,7 @@ def run_wps_pin_runner(app) -> None:
                 bssid,
                 pin,
                 timeout_seconds=timeout_seconds,
+                channel=channel,
             )
             attempts += 1
             status, detail = _run_pin_attempt(app, command, start_time)

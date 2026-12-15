@@ -158,7 +158,7 @@ def _parse_toml_subset(text: str, *, source: str) -> dict[str, Any]:
     root: dict[str, Any] = {}
     table = root
     for number, raw_line in enumerate(text.splitlines(), 1):
-        line = raw_line.split("#", 1)[0].strip()
+        line = _strip_comment(raw_line, number=number, source=source)
         if not line:
             continue
         if line.startswith("[[") and line.endswith("]]"):
@@ -198,18 +198,82 @@ def _parse_toml_subset(text: str, *, source: str) -> dict[str, Any]:
         key, separator, value = line.partition("=")
         if not separator:
             raise ConfigError(f"Expected key = value on line {number} of {source}")
-        table[key.strip()] = _parse_scalar(value.strip(), number=number, source=source)
+        name = key.strip()
+        if name in table:
+            # tomllib rejects duplicates; silently taking the last one would
+            # make a 3.10 run behave differently from a 3.11+ run.
+            raise ConfigError(f"Duplicate key {name!r} on line {number} of {source}")
+        table[name] = _parse_scalar(value.strip(), number=number, source=source)
     return root
+
+
+def _strip_comment(line: str, *, number: int, source: str) -> str:
+    """Remove a trailing ``#`` comment, ignoring ``#`` inside a quoted string."""
+    quote = ""
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if quote:
+            if char == "\\" and quote == '"':
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        if char == "#":
+            return line[:index].strip()
+    if quote:
+        raise ConfigError(f"Unterminated string on line {number} of {source}")
+    return line.strip()
+
+
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\"": '"', "\\": "\\", "'": "'", "b": "\b", "f": "\f"}
+
+
+def _unescape(value: str, *, number: int, source: str) -> str:
+    """Decode the basic-string escapes the documented subset allows."""
+    out: list[str] = []
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != "\\":
+            out.append(char)
+            index += 1
+            continue
+        index += 1
+        if index >= len(value):
+            raise ConfigError(f"Trailing backslash on line {number} of {source}")
+        marker = value[index]
+        if marker in _ESCAPES:
+            out.append(_ESCAPES[marker])
+            index += 1
+            continue
+        if marker in ("u", "U"):
+            size = 4 if marker == "u" else 8
+            digits = value[index + 1 : index + 1 + size]
+            if len(digits) != size or any(d not in "0123456789abcdefABCDEF" for d in digits):
+                raise ConfigError(f"Invalid escape on line {number} of {source}")
+            out.append(chr(int(digits, 16)))
+            index += 1 + size
+            continue
+        raise ConfigError(f"Invalid escape \\{marker} on line {number} of {source}")
+    return "".join(out)
 
 
 def _parse_scalar(value: str, *, number: int, source: str) -> Any:
     if value.startswith("["):
         return _parse_array(value, number=number, source=source)
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    lowered = value.lower()
-    if lowered in {"true", "false"}:
-        return lowered == "true"
+        body = value[1:-1]
+        return body if value[0] == "'" else _unescape(body, number=number, source=source)
+    # TOML booleans are lowercase only; accepting "TRUE" would diverge from
+    # tomllib on 3.11+.
+    if value in {"true", "false"}:
+        return value == "true"
     try:
         return int(value)
     except ValueError:

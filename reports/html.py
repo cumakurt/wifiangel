@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 from html import escape
@@ -272,6 +273,22 @@ def _publish_export(path: Path, content: str) -> Path:
                 name = path.stem.removesuffix("_masked")
                 suffix = "_masked" if path.stem.endswith("_masked") else ""
                 candidate = path.with_name(f"{name}_{uuid4().hex[:12]}{suffix}.html")
+            except OSError:
+                # Some filesystems (FAT/exFAT, several network mounts) cannot
+                # create hard links; fall back to an exclusive write so the
+                # export still works without overwriting an earlier one.
+                try:
+                    fd = os.open(
+                        candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+                    )
+                except FileExistsError:
+                    name = path.stem.removesuffix("_masked")
+                    suffix = "_masked" if path.stem.endswith("_masked") else ""
+                    candidate = path.with_name(f"{name}_{uuid4().hex[:12]}{suffix}.html")
+                    continue
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                return candidate
         raise FileExistsError("Could not allocate a unique report name.")
 
 
