@@ -292,27 +292,7 @@ def _publish_export(path: Path, content: str) -> Path:
         raise FileExistsError("Could not allocate a unique report name.")
 
 
-def generate_security_report(
-    log_dir: Path,
-    timestamp: str,
-    networks=None,
-    lab_sessions=None,
-    *,
-    masked=True,
-    scope=None,
-    evidence=None,
-    rogue_findings=None,
-    results=None,
-    notes=None,
-    language: str | None = None,
-) -> Path:
-    language = normalize_report_language(language)
-    networks = networks or {}
-    sessions = lab_sessions or []
-    if not timestamp or Path(timestamp).name != timestamp:
-        raise ValueError("Invalid report identifier")
-    path = log_dir / f"report_{timestamp}{'_masked' if masked else ''}.html"
-    sections = []
+def _observation_table_rows(networks, masked):
     rows = []
     known_clients = set()
     incomplete = 0
@@ -340,6 +320,31 @@ def generate_security_report(
                     defense_for_module(advice.module_id).detection,
                 )
             )
+    return rows, known_clients, incomplete
+
+
+def generate_security_report(
+    log_dir: Path,
+    timestamp: str,
+    networks=None,
+    lab_sessions=None,
+    *,
+    masked=True,
+    scope=None,
+    evidence=None,
+    rogue_findings=None,
+    results=None,
+    notes=None,
+    language: str | None = None,
+) -> Path:
+    language = normalize_report_language(language)
+    networks = networks or {}
+    sessions = lab_sessions or []
+    if not timestamp or Path(timestamp).name != timestamp:
+        raise ValueError("Invalid report identifier")
+    path = log_dir / f"report_{timestamp}{'_masked' if masked else ''}.html"
+    sections = []
+    rows, known_clients, incomplete = _observation_table_rows(networks, masked)
     headers = (
         ("Network", "Observed clients", "Network packets")
         if masked

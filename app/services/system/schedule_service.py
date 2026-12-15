@@ -47,7 +47,7 @@ def _now() -> datetime:
 def _last_run(history, name: str) -> datetime | None:
     latest = None
     for entry in history:
-        if entry.get("schedule") != name:
+        if entry.get("schedule") != name or entry.get("status") in ("cancelled", "skipped", "refused"):
             continue
         try:
             started = datetime.fromisoformat(str(entry.get("started")))
@@ -206,7 +206,13 @@ def _run_step(app, plan) -> str:
             app.console.print(f"[meta]{plan.description}: not available in this session.[/]")
         return "not available"
     try:
-        method()
+        result = method()
+        if result is False or result in ("failed", "cancelled", "refused", "not available", "skipped"):
+            status = "failed" if result is False else result
+            app.console.print(f"[warning]{plan.description} · {status}[/]")
+            return status
+    except (KeyboardInterrupt, EOFError):
+        return "cancelled"
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         app.console.print(f"[error]{plan.description} failed: {exc}[/]")
         app.logger.error("Scheduled step %s failed: %s", plan.step, exc)
@@ -217,24 +223,25 @@ def _run_step(app, plan) -> str:
 
 def _execute(app, path: Path, spec: ScheduleSpec) -> str:
     plans = plan_steps(spec.steps, dry_run=bool(getattr(app, "dry_run", False)))
-    blocked = tuple(plan for plan in plans if plan.blocked)
     started = _now()
-    if blocked:
-        for plan in blocked:
+    if getattr(app, "dry_run", False):
+        for plan in plans:
             app.console.print(f"[warning]{plan.summary()}[/]")
-        record_run(path, spec, started=started, finished=_now(), result="refused")
-        app.logger.info("Scheduled check %s refused in dry-run", spec.name)
-        app.console.print("[meta]The schedule was recorded as refused; nothing ran.[/]")
+        app.console.print("[meta]Dry run. No steps or history changes.[/]")
         return "refused"
-    outcomes = tuple(_run_step(app, plan) for plan in plans)
-    if "failed" in outcomes:
+    outcomes = []
+    for plan in plans:
+        outcomes.append(_run_step(app, plan))
+        if outcomes[-1] == "cancelled":
+            break
+    if "cancelled" in outcomes:
+        status = "cancelled"
+    elif "failed" in outcomes:
         status = "failed"
-    elif all(outcome == "not available" for outcome in outcomes):
-        status = "not available"
-    elif "not available" in outcomes:
-        status = "partial"
+    elif len(set(outcomes)) == 1:
+        status = outcomes[0]
     else:
-        status = "ok"
+        status = "partial"
     record_run(path, spec, started=started, finished=_now(), result=status)
     app.logger.info("Scheduled check %s finished with status %s", spec.name, status)
     app.console.print(f"[meta]{spec.name}: {status}[/]")
@@ -291,6 +298,9 @@ def run_schedule(app) -> None:
         choice = Prompt.ask("[heading]Option[/]", default="0", console=app.console)
         if choice == "0":
             return
+        if getattr(app, "dry_run", False) and choice in {"1", "2", "3"}:
+            app.console.print("[warning]Dry run. Schedule changes are disabled.[/]")
+            continue
         if choice == "1":
             _add(app, path, schedules)
         elif choice == "2":

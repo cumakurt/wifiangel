@@ -12,13 +12,17 @@ from rich.prompt import Prompt
 
 from app.i18n import current_language, language_label, t
 from app.privacy import log_line
+from app.preview import preview_action
+from app.session_paths import logs_root as _logs_root, session_dir as _session_log_dir
 from app.services.runtime_helpers import ensure_networks_lock, selected_network_record
-from app.services.system.lifecycle_service import stop_scan
+from app.services.system.lifecycle_service import has_pending_restore, stop_scan
 from app.ui import render_menu_panel
 
 
 def _adapter_mode_display(app) -> str:
     """Human-readable nl80211 type for the current adapter (iw dev <iface> info)."""
+    if getattr(app, "dry_run", False):
+        return "Preview"
     raw = app.wifi_adapter.get_interface_type(app.interface_name)
     if raw:
         return raw.replace("_", " ").title()
@@ -75,27 +79,16 @@ def _journal_size(runner) -> int:
 
 
 def _set_dry_run(app, enabled: bool) -> None:
+    # Suspend file handlers during a rehearsal within an existing live session.
+    from app.logger import Logger
+
+    if isinstance(app.logger, Logger):
+        for stream in app.logger._streams:
+            stream.disabled = enabled
     app.dry_run = enabled
     setter = getattr(app.command_runner, "set_dry_run", None)
     if callable(setter):
         setter(enabled)
-
-
-def _session_log_dir(app) -> Path | None:
-    """Return the current session log directory when it is a real path."""
-    candidate = getattr(getattr(app, "logger", None), "log_dir", None)
-    if isinstance(candidate, (str, Path)):
-        return Path(candidate)
-    return None
-
-
-def _logs_root(app) -> Path:
-    log_dir = _session_log_dir(app)
-    if log_dir is not None:
-        return log_dir.parent
-    from config import LOGS_ROOT
-
-    return Path(LOGS_ROOT)
 
 
 def _persist_scan_snapshot(app) -> Path | None:
@@ -133,9 +126,7 @@ def _persist_scan_snapshot(app) -> Path | None:
 def _newest_snapshot(root: Path) -> Path | None:
     try:
         candidates = [
-            path
-            for path in Path(root).glob("*/scan.json")
-            if path.is_file() and not path.is_symlink()
+            path for path in Path(root).glob("*/scan.json") if path.is_file() and not path.is_symlink()
         ]
     except OSError:
         return None
@@ -180,8 +171,7 @@ def _resume_last_scan(app) -> None:
         current.update(merged)
     app.last_scan_snapshot = str(path)
     app.console.print(
-        f"[success]Restored {len(loaded)} networks[/] "
-        f"[meta]from[/] [cyan]{escape(str(path))}[/]"
+        f"[success]Restored {len(loaded)} networks[/] [meta]from[/] [cyan]{escape(str(path))}[/]"
     )
     app.logger.info("Resumed scan snapshot %s (%d networks)", path, len(loaded))
 
@@ -220,9 +210,138 @@ def _add_target_note(app) -> None:
         except OSError as exc:
             app.console.print("[warning]The note was kept in memory but could not be saved.[/]")
             app.logger.warning("Target note save failed: %s", exc)
-    app.console.print(
-        f"[success]Note recorded[/] [cyan]{escape(note.bssid)}[/] · {escape(note.text)}"
-    )
+    app.console.print(f"[success]Note recorded[/] [cyan]{escape(note.bssid)}[/] · {escape(note.text)}")
+
+
+def _restore_managed(app):
+    if app.wifi_adapter.get_interface_type(app.interface_name) == "managed":
+        app.console.print("[info]Interface is already in managed mode.[/]")
+        return
+    try:
+        app.console.print("[info]Restoring managed mode...[/]")
+        app.interface_name = app.wifi_adapter.set_managed_mode(app.interface_name)
+        app.console.print(f"[success]Managed mode[/]  [cyan]{app.interface_name}[/]")
+        app.logger.info("Main menu: interface set to managed mode on %s", app.interface_name)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        app.console.print("[error]Could not confirm managed mode. See the session log.[/]")
+        app.logger.error("Main menu: set_managed_mode failed: %s", exc)
+
+
+def _toggle_preview(app):
+    enabled = not getattr(app, "dry_run", False)
+    if getattr(app, "preview_only", False):
+        app.console.print("[warning]Restart without dry-run to start a live session.[/]")
+        return
+    worker = getattr(app, "scan_thread", None)
+    if enabled and (app.scanning or (worker and worker.is_alive()) or has_pending_restore(app)):
+        app.console.print("[warning]Finish live work and restore session changes before rehearsal.[/]")
+        return
+    _set_dry_run(app, enabled)
+    if enabled:
+        app.console.print(
+            "[warning]DRY RUN enabled.[/] Nothing will execute; every command is recorded for review."
+        )
+    else:
+        count = _journal_size(app.command_runner)
+        app.console.print(
+            f"[success]Dry-run disabled.[/] Real execution restored; {count} command(s) were recorded."
+        )
+
+
+def _scan_from_menu(app):
+    was_running = app.scanning
+    if not stop_scan(app) or was_running:
+        return
+    if not app.wifi_adapter.is_monitor_mode(app.interface_name):
+        app.console.print("[warning]Monitor mode is required for scanning.[/]")
+        app.console.print("[info]Enabling monitor mode automatically...[/]")
+        if not app.start_monitor_mode():
+            app.console.print("[error]Could not enable monitor mode.[/]")
+            return
+
+    app.scanning = True
+    app.scan_thread = threading.Thread(target=app.scan_networks, daemon=True)
+    app.scan_thread.start()
+    # The scan owns the console while its live table refreshes. Wait here
+    # instead of prompting with Prompt.ask, so drawing and input never
+    # interleave on the same terminal.
+    app.console.print("[info]Scan running. Press Ctrl+C to stop and return to the menu.[/]")
+    try:
+        while app.scan_thread.is_alive():
+            app.scan_thread.join(timeout=0.5)
+    except KeyboardInterrupt:
+        app.console.print("\n[bold yellow]Stopping network scan...[/]")
+        stop_scan(app)
+    _persist_scan_snapshot(app)
+    return
+
+
+_PREVIEW_LABELS = {
+    "1": "Change adapter mode",
+    "2": "Network scan",
+    "3": "Select target network",
+    "4": "Attack techniques",
+    "6": "Automated assessment",
+    "7": "Restore managed mode",
+    "r": "Resume last scan",
+    "n": "Add target note",
+}
+
+
+def _dispatch(app, choice, language):
+    if choice == "l":
+        language = "en" if language == "tr" else "tr"
+        app.language = language
+        app.console.print(
+            f"[info]{t('Language', language=language)}:[/] [cyan]{language_label(language)}[/]"
+        )
+        return
+    if choice not in {"0", "5", "8", "9"} and preview_action(app, _PREVIEW_LABELS.get(choice, choice)):
+        return
+    if choice == "r":
+        _resume_last_scan(app)
+        return
+    if choice == "n":
+        _add_target_note(app)
+        return
+    _menu_action(app, choice)
+
+
+def _menu_action(app, choice):
+    if choice in {"1", "4", "6", "7"} and not stop_scan(app):
+        return
+    if choice != "8":
+        app.logger.info(f"Main menu selection: {choice}")
+
+    if choice == "0":
+        app.logger.info("Program shutting down...")
+        app.cleanup_and_exit()
+        return
+    if choice in {"4", "5"}:
+        app.current_menu = "attack" if choice == "4" else "tools"
+    actions = {
+        "1": lambda: app.start_monitor_mode(),
+        "2": lambda: _scan_from_menu(app),
+        "3": lambda: app.select_target_network(),
+        "4": lambda: app.show_attack_menu(),
+        "5": lambda: app.show_tools_menu(),
+        "6": lambda: app.auto_hack(),
+        "7": lambda: _restore_managed(app),
+        "8": lambda: _toggle_preview(app),
+        "9": lambda: _toggle_band(app),
+    }
+    actions[choice]()
+
+
+def _toggle_band(app):
+    current = getattr(app, "scan_band", "abg")
+    app.scan_band = "abg" if current == "abg6" else "abg6"
+    app.console.print(f"[info]Scan band:[/] [cyan]{app.scan_band}[/]")
+    if app.scan_band == "abg6":
+        app.console.print(
+            "[meta]abg6 requires an airodump-ng build with 6 GHz support; "
+            "otherwise the scan reports nothing extra.[/]"
+        )
 
 
 def run_main_menu(app) -> None:
@@ -245,101 +364,7 @@ def run_main_menu(app) -> None:
             if choice not in set("0123456789lnr"):
                 app.console.print("[warning]Choose an option from 0 to 9, l, n, or r.[/]")
                 continue
-            if choice == "l":
-                language = "en" if language == "tr" else "tr"
-                app.language = language
-                app.console.print(
-                    f"[info]{t('Language', language=language)}:[/] [cyan]{language_label(language)}[/]"
-                )
-                continue
-            if choice == "r":
-                _resume_last_scan(app)
-                continue
-            if choice == "n":
-                _add_target_note(app)
-                continue
-            if choice in {"1", "4", "6", "7"} and not stop_scan(app):
-                continue
-            app.logger.info(f"Main menu selection: {choice}")
-
-            if choice == "1":
-                if not app.start_monitor_mode():
-                    continue
-            elif choice == "2":
-                was_running = app.scanning
-                if not stop_scan(app) or was_running:
-                    continue
-                if not app.wifi_adapter.is_monitor_mode(app.interface_name):
-                    app.console.print("[warning]Monitor mode is required for scanning.[/]")
-                    app.console.print("[info]Enabling monitor mode automatically...[/]")
-                    if not app.start_monitor_mode():
-                        app.console.print("[error]Could not enable monitor mode.[/]")
-                        continue
-
-                app.scanning = True
-                app.scan_thread = threading.Thread(target=app.scan_networks, daemon=True)
-                app.scan_thread.start()
-                # The scan owns the console while its live table refreshes. Wait here
-                # instead of prompting with Prompt.ask, so drawing and input never
-                # interleave on the same terminal.
-                app.console.print("[info]Scan running. Press Ctrl+C to stop and return to the menu.[/]")
-                try:
-                    while app.scan_thread.is_alive():
-                        app.scan_thread.join(timeout=0.5)
-                except KeyboardInterrupt:
-                    app.console.print("\n[bold yellow]Stopping network scan...[/]")
-                    stop_scan(app)
-                _persist_scan_snapshot(app)
-                continue
-            elif choice == "3":
-                app.select_target_network()
-            elif choice == "4":
-                app.current_menu = "attack"
-                app.show_attack_menu()
-            elif choice == "5":
-                app.current_menu = "tools"
-                app.show_tools_menu()
-            elif choice == "6":
-                app.auto_hack()
-            elif choice == "7":
-                if app.wifi_adapter.get_interface_type(app.interface_name) == "managed":
-                    app.console.print("[info]Interface is already in managed mode.[/]")
-                    continue
-                try:
-                    app.console.print("[info]Restoring managed mode...[/]")
-                    app.interface_name = app.wifi_adapter.set_managed_mode(app.interface_name)
-                    app.console.print(f"[success]Managed mode[/]  [cyan]{app.interface_name}[/]")
-                    app.logger.info("Main menu: interface set to managed mode on %s", app.interface_name)
-                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-                    app.console.print("[error]Could not confirm managed mode. See the session log.[/]")
-                    app.logger.error("Main menu: set_managed_mode failed: %s", exc)
-            elif choice == "8":
-                enabled = not getattr(app, "dry_run", False)
-                _set_dry_run(app, enabled)
-                if enabled:
-                    app.console.print(
-                        "[warning]DRY RUN enabled.[/] Nothing will execute; "
-                        "every command is recorded for review."
-                    )
-                else:
-                    count = _journal_size(app.command_runner)
-                    app.console.print(
-                        f"[success]Dry-run disabled.[/] Real execution restored; "
-                        f"{count} command(s) were recorded."
-                    )
-            elif choice == "9":
-                current = getattr(app, "scan_band", "abg")
-                app.scan_band = "abg" if current == "abg6" else "abg6"
-                app.console.print(f"[info]Scan band:[/] [cyan]{app.scan_band}[/]")
-                if app.scan_band == "abg6":
-                    app.console.print(
-                        "[meta]abg6 requires an airodump-ng build with 6 GHz support; "
-                        "otherwise the scan reports nothing extra.[/]"
-                    )
-            elif choice == "0":
-                app.logger.info("Program shutting down...")
-                app.cleanup_and_exit()
-
+            _dispatch(app, choice, language)
         except EOFError:
             app.cleanup_and_exit()
         except KeyboardInterrupt:

@@ -157,7 +157,7 @@ def test_report_generation_refreshes_the_evidence_manifest(tmp_path, monkeypatch
     from wifi.evidence import read_manifest
 
     logger = SimpleNamespace(timestamp="20260101_000000", log_dir=logs, warning=Mock())
-    analysis_service._refresh_evidence_manifest(SimpleNamespace(logger=logger, console=_console()))
+    analysis_service._refresh_evidence_manifest(SimpleNamespace(logger=logger, console=_console(), report_attachments=[{"path": str(caps / "lab-01.cap")}]))
     manifest = read_manifest(evidence_path_for(logs))
     assert manifest is not None
     assert [entry.relpath for entry in manifest.entries] == ["lab-01.cap"]
@@ -177,7 +177,7 @@ def test_evidence_manifest_respects_the_file_cap(tmp_path, monkeypatch):
 
     console = _console()
     logger = SimpleNamespace(timestamp="20260101_000000", log_dir=logs, warning=Mock())
-    analysis_service._refresh_evidence_manifest(SimpleNamespace(logger=logger, console=console))
+    analysis_service._refresh_evidence_manifest(SimpleNamespace(logger=logger, console=console, report_attachments=[{"path": str(p)} for p in sorted(caps.iterdir())]))
 
     from wifi.artifacts import evidence_path_for
     from wifi.evidence import read_manifest

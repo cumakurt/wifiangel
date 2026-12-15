@@ -250,7 +250,7 @@ def test_tui_does_not_run_a_schedule_that_is_not_due(tmp_path):
     assert len(load_history(path)) == 1
 
 
-def test_tui_refuses_scan_in_dry_run_and_records_it(tmp_path):
+def test_tui_refuses_scan_in_dry_run_without_writing_history(tmp_path):
     path = ScheduleStore.path(tmp_path)
     spec = _spec(steps=("scan",), interval_minutes=5)
     ScheduleStore.save(path, (spec,))
@@ -264,6 +264,6 @@ def test_tui_refuses_scan_in_dry_run_and_records_it(tmp_path):
         schedule_service.run_schedule(app)
     app.scan_networks.assert_not_called()
     runs = load_history(path)
-    assert len(runs) == 1
-    assert runs[0]["status"] == "refused"
+    assert runs == ()
+    assert not history_path(path).exists()
     assert "refused in dry-run" in app.console.file.getvalue()

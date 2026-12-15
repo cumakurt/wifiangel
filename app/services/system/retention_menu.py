@@ -14,6 +14,10 @@ from pathlib import Path
 from rich import box
 from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
+from rich.text import Text
+
+from app.session_paths import is_log_session, logs_root, session_dir
+from app.preview import preview_action
 
 from app.services.system.retention import (
     delete_candidates,
@@ -27,11 +31,14 @@ ROOT_CHOICES = {
     "1": ("Handshake captures", {"handshake": HANDSHAKE_DIR}),
     "2": ("Automated assessment sessions", {"auto_hack": AUTO_HACK_SESSIONS_DIR}),
     "3": ("Session logs", {"logs": LOGS_ROOT}),
-    "4": ("All of the above", {
-        "handshake": HANDSHAKE_DIR,
-        "auto_hack": AUTO_HACK_SESSIONS_DIR,
-        "logs": LOGS_ROOT,
-    }),
+    "4": (
+        "All of the above",
+        {
+            "handshake": HANDSHAKE_DIR,
+            "auto_hack": AUTO_HACK_SESSIONS_DIR,
+            "logs": LOGS_ROOT,
+        },
+    ),
 }
 
 
@@ -62,16 +69,14 @@ def _render_plan(app, candidates, counts) -> None:
     table.add_column("Size", style="yellow", justify="right")
     table.add_column("Age", style="blue", justify="right")
     table.add_column("Decision", style="green")
-    for candidate in candidates[:60]:
+    for candidate in candidates:
         table.add_row(
-            str(candidate.path),
+            Text(str(candidate.path)),
             candidate.kind,
             _human_bytes(candidate.size),
             _age_days(candidate.modified),
             f"[warning]{candidate.reason}[/]" if candidate.protected else "delete",
         )
-    if len(candidates) > 60:
-        table.add_row("…", "", "", "", f"{len(candidates) - 60} more")
     app.console.print(table)
     app.console.print(
         f"[meta]Candidates[/] {counts['total']} · "
@@ -101,50 +106,71 @@ def run_retention(app) -> None:
         if selection is None:
             app.console.print("[warning]Choose a listed number.[/]")
             continue
-        label, roots = selection
+        label, configured = selection
+        roots = dict(configured)
+        storage = logs_root(app)
+        if "logs" in roots:
+            roots["logs"] = storage
         days = IntPrompt.ask("Delete sessions older than how many days?", default=30)
         if days < 1:
             app.console.print("[warning]Use at least one day.[/]")
             continue
         keep = IntPrompt.ask("Always keep the newest sessions per folder", default=2)
-        candidates = plan_retention(roots, older_than_days=days, min_keep=max(0, keep))
+        active = session_dir(app)
+        protected = [active] if active else []
+        if "logs" in roots and storage.is_dir():
+            protected.extend(p for p in storage.iterdir() if not is_log_session(p))
+        try:
+            candidates = plan_retention(
+                roots,
+                older_than_days=days,
+                min_keep=max(0, keep),
+                protected_paths=protected,
+                reference_roots=(*roots.values(), storage, HANDSHAKE_DIR, AUTO_HACK_SESSIONS_DIR),
+            )
+        except (OSError, ValueError, RuntimeError, TypeError) as exc:
+            app.console.print("Cannot verify protection records. Nothing deleted.", str(exc), markup=False)
+            continue
         if not candidates:
             app.console.print("[success]Nothing is old enough to remove.[/]")
             continue
-        counts = summarize(candidates)
-        app.console.print(f"[heading]{label}[/]")
-        _render_plan(app, candidates, counts)
-        if counts["deletable"] == 0:
-            app.console.print(
-                "[warning]Every candidate is protected (manifest, hashcat job or newest-N rule).[/]"
-            )
-            continue
+        _confirm_plan(app, label, roots, candidates)
+
+
+def _confirm_plan(app, label, roots, candidates):
+    counts = summarize(candidates)
+    app.console.print(f"[heading]{label}[/]")
+    _render_plan(app, candidates, counts)
+    if preview_action(app, "Retention"):
+        return
+    if counts["deletable"] == 0:
         app.console.print(
-            "[warning]Protected items are shown but never deleted. This cannot be undone.[/]"
+            "[warning]Every candidate is protected (manifest, hashcat job or newest-N rule).[/]"
         )
-        if not Confirm.ask(
-            f"Delete {counts['deletable']} item(s), {_human_bytes(counts['deletable_bytes'])}?",
-            default=False,
-        ):
-            app.console.print("[meta]Nothing was deleted.[/]")
-            continue
-        if not Confirm.ask("Confirm again: permanently delete the listed items?", default=False):
-            app.console.print("[meta]Nothing was deleted.[/]")
-            continue
-        result = delete_candidates(
-            candidates,
-            confirmed=True,
-            roots=tuple(Path(root) for root in roots.values()),
-        )
-        app.console.print(
-            f"[success]Removed[/] {len(result.removed)} item(s), "
-            f"{_human_bytes(result.freed_bytes)} freed."
-        )
-        for path, reason in result.failed:
-            app.console.print(f"[error]{path}: {reason}[/]")
-        app.logger.info(
-            "Retention removed %s item(s), freed %s bytes, %s failure(s)",
-            len(result.removed),
-            result.freed_bytes,
-            len(result.failed),
-        )
+        return
+    app.console.print("[warning]Protected items are shown but never deleted. This cannot be undone.[/]")
+    if not Confirm.ask(
+        f"Delete {counts['deletable']} item(s), {_human_bytes(counts['deletable_bytes'])}?",
+        default=False,
+    ):
+        app.console.print("[meta]Nothing was deleted.[/]")
+        return
+    if not Confirm.ask("Confirm again: permanently delete the listed items?", default=False):
+        app.console.print("[meta]Nothing was deleted.[/]")
+        return
+    result = delete_candidates(
+        candidates,
+        confirmed=True,
+        roots=tuple(Path(root) for root in roots.values()),
+    )
+    app.console.print(
+        f"[success]Removed[/] {len(result.removed)} item(s), {_human_bytes(result.freed_bytes)} freed."
+    )
+    for path, reason in result.failed:
+        app.console.print(str(path), reason, style="error", markup=False)
+    app.logger.info(
+        "Retention removed %s item(s), freed %s bytes, %s failure(s)",
+        len(result.removed),
+        result.freed_bytes,
+        len(result.failed),
+    )

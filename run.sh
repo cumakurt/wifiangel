@@ -5,6 +5,18 @@ set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export WIFIANGEL_REPORT_ROOT="$ROOT"
+# Resolve rehearsal before installation or privilege escalation.
+if [[ "$#" -eq 0 && ( -n "${WIFIANGEL_DRY_RUN:-}" || -n "${WIFIANGEL_CONFIG:-}" || -f "$ROOT/wifiangel.toml" ) ]]; then
+  cd "$ROOT"
+  probe=python3
+  if [[ -x "$ROOT/.venv/bin/python" ]]; then probe="$ROOT/.venv/bin/python"; fi
+  mode="$("$probe" -B -c 'from config import load_settings, ConfigError
+try:
+    print("preview" if load_settings().dry_run else "live")
+except ConfigError as exc:
+    raise SystemExit(f"Configuration error: {exc}")')"
+  if [[ "$mode" == preview ]]; then set -- --dry-run; fi
+fi
 # Report flags stay read-only. A bare ./run.sh prepares Python and opens the application.
 if [[ "$#" -gt 0 ]]; then
   if [[ -f "$ROOT/.venv/.wifiangel-offline" && ! -x "$ROOT/.venv/bin/python" ]]; then

@@ -6,14 +6,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from config.defaults import HANDSHAKE_DIR, LOGS_ROOT
+from app.preview import preview_action
+from app.session_paths import session_dir
+from config.defaults import HANDSHAKE_DIR
 from reports.bundle import plan_bundle, verify_bundle, write_bundle
-
-
-def _log_dir(app) -> Path:
-    logger = getattr(app, "logger", None)
-    log_dir = getattr(logger, "log_dir", None)
-    return Path(log_dir) if log_dir is not None else Path(LOGS_ROOT)
 
 
 def _has_symlinked_directory(path: Path) -> bool:
@@ -36,11 +32,32 @@ def _human_bytes(value: int) -> str:
     return f"{size:.1f} GiB"
 
 
+def _bundle_sources(app, log_dir):
+    sources = [log_dir]
+    for row in getattr(app, "report_attachments", ()) or ():
+        if not isinstance(row, dict) or not row.get("path"):
+            continue
+        path = Path(row["path"])
+        if (
+            not _has_symlinked_directory(path)
+            and path.resolve() != HANDSHAKE_DIR.resolve()
+            and path.resolve().is_relative_to(HANDSHAKE_DIR.resolve())
+        ):
+            sources.append(path)
+            app.console.print("Attached source", str(path), markup=False)
+    return sources
+
+
 def run_export_bundle(app) -> Optional[Path]:
     """Prompt for a destination, write a verified bundle, and report the result."""
     from rich.prompt import Confirm, Prompt
 
-    log_dir = _log_dir(app)
+    if preview_action(app, "Bundle export"):
+        return None
+    log_dir = session_dir(app)
+    if not log_dir or not log_dir.is_dir() or _has_symlinked_directory(log_dir):
+        app.console.print("[warning]Current session directory unavailable.[/]")
+        return None
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     default_destination = log_dir / f"wifiangel_bundle_{timestamp}.tar.gz"
     raw_destination = Prompt.ask(
@@ -54,10 +71,7 @@ def run_export_bundle(app) -> Optional[Path]:
         app.console.print("[bold red]Refusing a destination under a symbolic link.[/]")
         return None
 
-    sources = [path for path in (log_dir, Path(HANDSHAKE_DIR)) if Path(path).exists()]
-    if not sources:
-        app.console.print("[warning]No session logs or capture artifacts found to bundle.[/]")
-        return None
+    sources = _bundle_sources(app, log_dir)
     plan = plan_bundle(sources, root=Path.cwd())
     app.console.print(
         f"[info]Bundle plan:[/] {len(plan.entries)} file(s), {_human_bytes(plan.total_bytes)}, "
@@ -72,6 +86,10 @@ def run_export_bundle(app) -> Optional[Path]:
         app.console.print("[info]Bundle export cancelled.[/]")
         return None
 
+    return _publish(app, plan, destination)
+
+
+def _publish(app, plan, destination):
     try:
         written = write_bundle(plan, destination)
     except FileExistsError:
@@ -88,6 +106,7 @@ def run_export_bundle(app) -> Optional[Path]:
         app.console.print(f"[warning]Bundle written but verification reported problems: {written}[/]")
         for problem in problems[:5]:
             app.console.print(f"  [dim]{problem}[/]")
+        return None
     return written
 
 

@@ -59,18 +59,21 @@ def _apply_settings(console) -> "Settings | None":
     except ConfigError as exc:
         console.print(f"[bold red]Configuration error:[/] {exc}")
         return None
-    if settings.dry_run:
-        os.environ.setdefault("WIFIANGEL_DRY_RUN", "1")
+
     console.print(f"[meta]Settings source:[/] {settings.source}")
     return settings
 
 
-def main() -> int:
+def main(*, preview: bool = False) -> int:
     console = Console(theme=TUI_THEME, highlight=False)
     settings = _apply_settings(console)
     if settings is None:
         # A broken configuration must be distinguishable from success in CI.
         return 2
+    if preview or settings.dry_run:
+        from app.preview import run_preview
+
+        return run_preview(console, settings)
     check_root(console)
     check_os(console)
     check_required_packages(console)
@@ -89,8 +92,6 @@ def main() -> int:
     wifi_angel.scan_band = settings.scan_band
     wifi_angel.scan_interval_seconds = settings.scan_interval_seconds
     wifi_angel.watchdog_interval_seconds = settings.watchdog_interval_seconds
-    if settings.dry_run:
-        wifi_angel.dry_run = True
-        wifi_angel.command_runner.set_dry_run(True)
     _record_scope(wifi_angel)
     wifi_angel.run()
+    return 0

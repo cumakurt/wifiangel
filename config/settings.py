@@ -132,6 +132,11 @@ def read_document(path: Path) -> dict[str, Any]:
 def read_config_file(path: Path) -> dict[str, Any]:
     """Parse a TOML settings file; a missing file is an error here."""
     raw = read_document(path)
+    unknown = sorted(set(raw) - {"wifiangel", "commands"})
+    if unknown:
+        raise ConfigError(f"Unknown section or top-level key in {path}: {', '.join(unknown)}")
+    if "commands" in raw and not isinstance(raw["commands"], list):
+        raise ConfigError(f"Use [[commands]] in {path}")
     table = raw.get("wifiangel", {})
     if not isinstance(table, dict):
         raise ConfigError(f"[wifiangel] in {path} must be a table")
@@ -162,26 +167,7 @@ def _parse_toml_subset(text: str, *, source: str) -> dict[str, Any]:
         if not line:
             continue
         if line.startswith("[[") and line.endswith("]]"):
-            name = line[2:-2].strip()
-            if not name:
-                raise ConfigError(f"Invalid array table header on line {number} of {source}")
-            parent = root
-            parts = [part.strip() for part in name.split(".")]
-            for part in parts[:-1]:
-                nested = parent.setdefault(part, {})
-                if not isinstance(nested, dict):
-                    raise ConfigError(
-                        f"Table {name} conflicts with a value on line {number} of {source}"
-                    )
-                parent = nested
-            bucket = parent.setdefault(parts[-1], [])
-            if not isinstance(bucket, list):
-                raise ConfigError(
-                    f"Array table {name} conflicts with a non-list value on line {number} of {source}"
-                )
-            entry: dict[str, Any] = {}
-            bucket.append(entry)
-            table = entry
+            table = _array_table(root, line, number, source)
             continue
         if line.startswith("[") and line.endswith("]"):
             name = line[1:-1].strip()
@@ -348,6 +334,8 @@ def _flatten(table: Mapping[str, Any]) -> dict[str, Any]:
                 raise ConfigError(f"Duplicate setting(s) across sections: {', '.join(overlap)}")
             flat.update(nested)
             continue
+        if key in flat:
+            raise ConfigError(f"Duplicate setting across sections: {key}")
         flat[str(key)] = value
     return flat
 
@@ -422,3 +410,26 @@ def _as_int(name: str, raw: Any, bounds: tuple[int, int]) -> int:
     if not low <= value <= high:
         raise ConfigError(f"{name} must be between {low} and {high}")
     return value
+
+
+def _array_table(root, line, number, source):
+    name = line[2:-2].strip()
+    if not name:
+        raise ConfigError(f"Invalid array table header on line {number} of {source}")
+    parent = root
+    parts = [part.strip() for part in name.split(".")]
+    for part in parts[:-1]:
+        nested = parent.setdefault(part, {})
+        if not isinstance(nested, dict):
+            raise ConfigError(
+                f"Table {name} conflicts with a value on line {number} of {source}"
+            )
+        parent = nested
+    bucket = parent.setdefault(parts[-1], [])
+    if not isinstance(bucket, list):
+        raise ConfigError(
+            f"Array table {name} conflicts with a non-list value on line {number} of {source}"
+        )
+    entry: dict[str, Any] = {}
+    bucket.append(entry)
+    return entry

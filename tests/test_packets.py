@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from wifi.packets import (
     check_wps,
@@ -9,6 +10,20 @@ from wifi.packets import (
     parse_client_observation,
     parse_network_observation,
 )
+
+
+def offline_layers():
+    """Construct fixture packets without asking the host for interfaces or routes."""
+    from scapy.config import conf
+
+    with (
+        patch("scapy.interfaces.NetworkInterfaceDict.reload"),
+        patch.object(conf, "route_autoload", False, create=True),
+        patch.object(conf, "route6_autoload", False, create=True),
+    ):
+        from scapy.layers.dot11 import Dot11Beacon, Dot11Elt
+
+    return Dot11Beacon, Dot11Elt
 
 
 class FakeCap:
@@ -186,7 +201,7 @@ class PacketParsingTests(unittest.TestCase):
         self.assertEqual(get_ssid(packet), "a b c")
 
     def test_ssid_raw_ie_bytes_finds_ssid_before_rates(self):
-        from scapy.layers.dot11 import Dot11Beacon, Dot11Elt
+        Dot11Beacon, Dot11Elt = offline_layers()
 
         inner = Dot11Beacon() / Dot11Elt(ID=0, info=b"HomeWiFi") / Dot11Elt(
             ID=1, info=b"\x82\x84\x8b\x96\x0c\x12\x18"
@@ -204,7 +219,7 @@ class PacketParsingTests(unittest.TestCase):
         self.assertEqual(get_ssid(MiniPkt()), "HomeWiFi")
 
     def test_security_wpa2_from_raw_rsn_ie(self):
-        from scapy.layers.dot11 import Dot11Beacon, Dot11Elt
+        Dot11Beacon, Dot11Elt = offline_layers()
 
         inner = (
             Dot11Beacon(cap=0)

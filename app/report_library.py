@@ -11,6 +11,7 @@ from pathlib import Path
 
 from app.observations import UNKNOWN, display_count
 from app.privacy import log_line
+from app.session_paths import offline_logs
 
 DAY_NS = 86_400_000_000_000
 
@@ -57,6 +58,28 @@ class Library:
         raise ValueError("Invalid report order")
 
 
+def _visit(folder, cutoff, found):
+    skipped = 0
+    try:
+        with os.scandir(folder) as files:
+            for report in files:
+                name = report.name.lower()
+                if not name.endswith(".html") or "report" not in name:
+                    continue
+                try:
+                    if not report.is_file(follow_symlinks=False):
+                        continue
+                    stat = report.stat(follow_symlinks=False)
+                except OSError:
+                    skipped += 1
+                    continue
+                if cutoff is None or stat.st_mtime_ns <= cutoff:
+                    found.append(Entry(Path(report.path), stat.st_mtime_ns, stat.st_size))
+    except OSError:
+        skipped += 1
+    return skipped
+
+
 def read_library(base: Path = Path("."), *, older_than: int | None = None) -> Library:
     """Stat matching reports once. Opening a report is a separate user action."""
     if older_than is not None and older_than < 0:
@@ -65,27 +88,11 @@ def read_library(base: Path = Path("."), *, older_than: int | None = None) -> Li
     found = []
     skipped = 0
 
-    def visit(folder: Path):
-        nonlocal skipped
-        try:
-            with os.scandir(folder) as files:
-                for report in files:
-                    name = report.name.lower()
-                    if not name.endswith(".html") or "report" not in name:
-                        continue
-                    try:
-                        if not report.is_file(follow_symlinks=False):
-                            continue
-                        stat = report.stat(follow_symlinks=False)
-                    except OSError:
-                        skipped += 1
-                        continue
-                    if cutoff is None or stat.st_mtime_ns <= cutoff:
-                        found.append(Entry(Path(report.path), stat.st_mtime_ns, stat.st_size))
-        except OSError:
-            skipped += 1
-
-    for root in (base / "logs", base / "auto_hack_sessions"):
+    try:
+        logs = offline_logs(base)
+    except (OSError, ValueError, RuntimeError):
+        return Library((), skipped=1)
+    for root in dict.fromkeys((logs, base / "auto_hack_sessions")):
         if root.is_symlink():
             continue
         try:
@@ -93,7 +100,7 @@ def read_library(base: Path = Path("."), *, older_than: int | None = None) -> Li
                 for folder in folders:
                     try:
                         if folder.is_dir(follow_symlinks=False):
-                            visit(Path(folder.path))
+                            skipped += _visit(Path(folder.path), cutoff, found)
                     except OSError:
                         skipped += 1
         except FileNotFoundError:

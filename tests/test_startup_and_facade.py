@@ -65,7 +65,10 @@ def test_no_wireless_interface_explains_what_to_check():
 
 def test_single_interface_is_selected_without_a_prompt():
     app = _app(interfaces=["wlan1"])
-    with patch("app.services.system.bootstrap_service.Prompt") as prompt:
+    with (
+        patch("app.services.system.bootstrap_service.reconcile_previous_session", return_value=[]),
+        patch("app.services.system.bootstrap_service.Prompt") as prompt,
+    ):
         initialize_adapter(app, ())
     assert app.interface_name == "wlan1"
     prompt.ask.assert_not_called()
@@ -74,9 +77,10 @@ def test_single_interface_is_selected_without_a_prompt():
 
 def test_multiple_interfaces_prompt_and_use_the_choice():
     app = _app(interfaces=["wlan0", "wlan1", "wlan2"])
-    with patch(
-        "app.services.system.bootstrap_service.Prompt.ask", return_value="2"
-    ) as ask:
+    with (
+        patch("app.services.system.bootstrap_service.reconcile_previous_session", return_value=[]),
+        patch("app.services.system.bootstrap_service.Prompt.ask", return_value="2") as ask,
+    ):
         initialize_adapter(app, ())
     assert app.interface_name == "wlan1"
     ask.assert_called_once()

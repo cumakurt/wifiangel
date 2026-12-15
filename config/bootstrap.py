@@ -13,7 +13,7 @@ from app.privacy import private_dir
 if TYPE_CHECKING:  # keep the offline profile importable without Rich
     from rich.console import Console
 
-from .defaults import OPTIONAL_SYSTEM_TOOLS, REQUIRED_SYSTEM_TOOLS, RUNTIME_DIRS
+from .defaults import LOGS_ROOT, OPTIONAL_SYSTEM_TOOLS, REQUIRED_SYSTEM_TOOLS, RUNTIME_DIRS
 
 
 def check_root(console: Console) -> None:
@@ -66,7 +66,8 @@ def check_required_packages(console: Console) -> None:
 
 def ensure_runtime_dirs() -> None:
     for directory in RUNTIME_DIRS:
-        private_dir(directory)
+        if directory != LOGS_ROOT:  # Logger creates the resolved log directory.
+            private_dir(directory)
 
 
 def warn_optional_missing_tools(console: Console) -> None:

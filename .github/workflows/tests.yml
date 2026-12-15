@@ -46,8 +46,13 @@ jobs:
 
       - name: Test suite with coverage floor
         # The suite is hardware-free by design; no radio, root or network access.
-        # .coveragerc sets the fail_under floor so an untested module fails CI.
         run: python -m pytest tests -q --cov --cov-report=term:skip-covered
+
+      - name: Check coverage of storage and report modules
+        run: |
+          for module in app/services/system/retention.py reports/bundle.py reports/json_export.py wifi/evidence.py; do
+            python -m coverage report --include="$module" --fail-under=75
+          done
 
       - name: Settings smoke check
         run: |

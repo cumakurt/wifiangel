@@ -5,16 +5,16 @@
 # Unknown keys and out-of-range values fail loudly at startup; nothing falls
 # back silently.
 #
-# Section names are organizational only: [wifiangel.paths] wordlist is the same
-# setting as a top-level wordlist.
+# Only [wifiangel] and [[commands]] are supported at the top level.
+# Nested sections under [wifiangel] organize the same settings.
 
 [wifiangel]
 # Scan band passed to airodump-ng. "abg6" needs a build with 6 GHz support.
 scan_band = "abg"
 # "dark" or "light"; the HTML report follows the browser instead.
 theme = "dark"
-# Rehearsal mode: record every command instead of running it. The TUI also
-# toggles this at runtime (main menu, option 8).
+# Start a read-only rehearsal without system preparation or disk writes.
+# To start a live session, disable this setting and restart.
 dry_run = false
 
 # Timeouts and intervals, in seconds. command_timeout_seconds is the default

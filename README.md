@@ -143,7 +143,7 @@ Automated **lab-style** pipeline. Legal-use confirmation is requested once at st
 
 ### Logging, NAT, and session hygiene
 
-- Repeated HTML exports from the same session retain the previous files. Later exports receive a unique suffix. Publishing requires hard links within the report directory.
+- Repeated HTML exports from the same session retain the previous files. Later exports receive a unique suffix. HTML publishing uses exclusive creation when hard links are unavailable.
 - Each session gets a private directory and isolated logs. Owner-only access is requested for newly created reports and logs.
 - Masked HTML omits network identifiers, filenames and log text. Private HTML keeps recent events and labels. The export reads up to 500 rows and 256 KiB per log. The original files are unchanged. A partial history notice appears if either limit applies.
 - Historical files may still contain passwords. Restrict access and review them before sharing. Redaction is best effort. Raw process output for the lab and MITM dashboards is discarded.
@@ -156,7 +156,7 @@ Automated **lab-style** pipeline. Legal-use confirmation is requested once at st
 | Area | What it does |
 |------|----------------|
 | **Session scope** | At startup the app asks once for an operator name, an authorization reference and an optional time limit, then stores it as `scope.json` in the session log directory (owner-only). The scope appears in the private report and the JSON export, so an assessment carries its authorization record. Declining is allowed and recorded as "no scope record". |
-| **Evidence chain** | `wifi/evidence.py` hashes every capture artifact (SHA-256, sorted relative paths, bounded file count) into `capture_manifest.evidence.json` with a stable `manifest_digest`. `Tools → Session browser → 7 Verify evidence` writes the manifest when none exists, otherwise loads it, re-hashes the tree and reports matched/changed/missing/extra. Nothing is ever deleted or "repaired" automatically; a changed file is a loud warning, not a silent fix. |
+| **Evidence chain** | Session verification creates a SHA-256 baseline only when absent. Invalid or unreadable baselines are preserved. The first private report with capture attachments records at most 500 selected files. Later reports reuse that baseline. |
 | **Report content** | The private HTML export now includes the session scope, capture evidence (file, size, shortened SHA-256, digest), rogue AP findings, an assessment-results table (module, target, status, detail), a defender-guidance column in the playbook and a merged timeline. Masked exports keep omitting identifiers, logs and evidence, and say that a private export is required for them. |
 | **Assessment results** | Handshake, PMKID, hybrid, WEP, SAE and EAP runs record a bounded result row (module, target, status, detail) through the logger, so the report and the JSON export answer "what did this session actually achieve?" without reading raw logs. |
 | **JSON/CSV export** | `reports/json_export.py` writes a stable `wifiangel/report/v1` payload, a flat CSV with a `section` column, and a `diff_payloads` helper for comparing two assessments (added/removed/changed networks and results). Files are owner-only. |
@@ -201,7 +201,7 @@ These behaviors are covered by regression tests and hold even when a tool misbeh
 | EAP scope | MSCHAPv2 extraction only reads a local lab capture, writes evidence with mode 0600, and never contacts a real 802.1X network. |
 | Read-only defense | The rogue AP detector and the WPS PIN checker never change adapter state or transmit frames; the detector sniffs for a bounded window only. |
 | Band ambiguity | A band is never inferred from an ambiguous low channel number when a hint exists, and 6 GHz is opt-in in the channel plan. |
-| Dry-run safety | In rehearsal mode `CommandRunner` spawns nothing and touches no files; the journal is bounded and reviewable. |
+| Dry-run safety | Rehearsal skips startup recovery, file writes and deletion. It allows read-only comparisons and retention previews. |
 | Evidence integrity | Verification is read-only; changed or missing artifacts are reported with their relative path and never overwritten. |
 | Scope handling | The authorization record is validated (no control characters, bounded lengths), stored owner-only, and redacted through the existing privacy helper. |
 | Watchdog | A capture or scan stops with an actionable message when the interface disappears or leaves monitor mode; recovery never resurrects a stale session. |
@@ -240,6 +240,8 @@ Behavior can be tuned without editing code. Precedence, lowest to highest:
 ~~~bash
 cp wifiangel.toml.example wifiangel.toml   # optional; also WIFIANGEL_CONFIG=/path
 ~~~
+
+Use `[wifiangel]` for settings and `[[commands]]` for optional command definitions. Unknown top-level keys or sections stop startup. The log root also applies to offline browsing, retention and export comparison. Relative log paths are resolved under the report base for offline browsing.
 
 Only a small set is configurable, and every key has a real consumer: scan band, theme, dry-run, the three intervals/timeouts and the log root. Artifact paths (`handshake/`, `auto_hack_sessions/`, `tmp/`) and capture windows stay in `config/defaults.py`, because exposing them without wiring every reader would let the file silently disagree with the run. Unknown keys — including those removed for that reason — are a hard error, so a typo never changes behavior silently. `wifiangel.toml` is gitignored; the example file documents every key. Python 3.10 has no `tomllib`, so the loader falls back to a strict parser for the documented subset (section headers, strings, integers, floats, booleans, arrays, comments).
 
@@ -358,7 +360,7 @@ The launcher:
 | **5** | Open **Tools** submenu |
 | **6** | Run **Automated assessment workflow** |
 | **7** | Switch the capture adapter back to **managed mode** |
-| **8** | Toggle **dry-run rehearsal** (records every command instead of running it) |
+| **8** | Toggle dry-run rehearsal during a live session |
 | **9** | Cycle the **scan band** (`abg` / `abg6`) |
 | **l** | Switch the menu language (**English** / **Türkçe**) |
 | **r** | **Resume last scan** — load the newest persisted scan snapshot (`logs/<session>/scan.json`) |
@@ -396,7 +398,7 @@ While a scan is running, the same menu shows a `LIVE` banner and the **Networks 
 
 ### Rehearsal and band controls
 
-- **8 Toggle dry-run rehearsal** puts the whole application in a rehearsal mode: the menu shows a `DRY RUN` marker, `CommandRunner` records every argv it *would* execute (bounded to the last 200, reviewable in the session log) and nothing is spawned, written or changed. Toggling it off reports how many commands were recorded. It works for every module because it lives in the runner, not in individual flows. `./run.sh --dry-run` or `WIFIANGEL_DRY_RUN=1` starts directly in that mode.
+- **8 Toggle dry-run rehearsal** lets a live session enter preview mode after outstanding system changes are restored. Operations that could change files or system state stop at a preview. The user-command journal keeps up to 200 entries in memory. Start with `./run.sh --dry-run`, `WIFIANGEL_DRY_RUN=1` or `dry_run = true` for a preview without root, adapters or a session directory. Restart without rehearsal to begin a live session. A preview requires Python and Rich already installed.
 - **9 Scan band** cycles `abg` → `abg6`. `abg6` needs an `airodump-ng` build with 6 GHz support; without it the scan simply reports nothing extra. A surviving 6 GHz AP is only tagged with a band hint when its channel is unambiguous (above 177), because low channel numbers overlap the other bands and the CSV has no band column.
 - **l** switches the menu language between English and Turkish. Machine-readable output (logs, JSON/CSV, argv, file names) stays English so scripts and evidence remain stable.
 
@@ -526,7 +528,7 @@ The session browser keeps row numbers visible and collapses the date and kind co
 | 8 | **Export JSON/CSV** next to the session for machine use and diffing |
 | 9 | **Timeline**: merged, chronologically sorted events from logs, manifest and the session row (bounded and redacted) |
 
-The JSON payload has a stable `schema`, sorted keys and no raw log lines; the CSV is one flat row per network/result with a `section` column, so two exports can be compared with a normal diff. Export and manifest files are owner-only (`0600`).
+Select the current log session for in-memory results and notes. Historical exports use the selected folder’s saved snapshot, scope, notes and evidence. Missing fields remain empty. The JSON payload has sorted keys and no raw log lines. The CSV contains network, result and note rows, or session metadata when there are no rows. Repeated exports keep earlier files and use a matching revision suffix for the new JSON and CSV. Publishing uses exclusive creation if the filesystem lacks hard-link support. Files are owner-only (`0600`).
 
 ~~~text
                     Sessions
@@ -549,11 +551,11 @@ One submenu for the utilities that keep a lab maintainable:
 | Entry | What it does |
 |-------|----------------|
 | **1 Environment doctor** | Read-only diagnosis: Python version, required/optional tools, root, `rfkill`, regulatory domain, `iw phy` bands, hashcat backend, free disk and virtual environment. Also available without the TUI as `python3 wifiangel.py --doctor` (exit 0 = no failures, 1 = failures, 2 = bad arguments). |
-| **2 Compare two exports** | Picks two `wifiangel_report.json` exports, shows a per-finding diff (added/removed/changed) and a one-line trend ("2 new results, 1 resolved, 0 regressed"), and can save the diff as JSON. |
-| **3 Export evidence bundle** | Writes one `.tar.gz` containing the selected files plus `SHA256SUMS` and `bundle_manifest.json`, then verifies it by re-reading and re-hashing. Refuses to overwrite and never follows a symlink. |
+| **2 Compare two exports** | Lists original and versioned exports in the configured logs directory, handshake directory and saved automated sessions. Repeated observations remain separate. |
+| **3 Export evidence bundle** | Includes the current log directory and explicitly attached capture files or folders. Previous tar archives are excluded. Verification checks member names, counts, sizes and SHA-256 hashes against both metadata files. |
 | **4 Merge capture hashes** | Combines `.22000`/`.16800` files for all targets, de-duplicates records, warns about one BSSID with several ESSIDs, and writes a merged hash with `0600`. |
 | **5 WPS PIN runner** | Derives the default-PIN candidates and drives `reaver` with a hard attempt and wall-clock cap; it stops on the first rate-limit signal instead of hammering the AP, and never logs a recovered PSK. |
-| **6 Retention preview** | Read-only plan (old vs protected vs deletable, with byte totals), then **two** confirmations before anything is deleted. Items referenced by an evidence manifest, a scope record or a pending hashcat job — and the newest N per folder — are protected. |
+| **6 Retention preview** | Lists all candidates before two confirmations. It protects the current session, scope and evidence records, referenced files, pending work and the newest N entries. Changed or newly protected items are skipped at deletion. |
 | **7 Radio role planner** | Maps adapters to capture / lab AP / MITM / scan roles and states which combinations can run in parallel. |
 | **8 User commands** | Runs named argv commands declared in `[[commands]]` in the config file, through the same runner (so dry-run journals them and timeouts apply). |
 | **9 Scheduled checks** | Stores named check plans, shows when each is due, and runs a due plan only after confirmation. Recording happens on demand when the screen is opened — there is deliberately no background scheduler. |
@@ -626,7 +628,7 @@ See [Using the application](#using-the-application) for current text examples. T
 | `logs/<session>/imports.json` | Provenance of imported external scan files (format, path, SHA-256, count) |
 | `logs/<session>/scan.json` | Persisted scan snapshot used by **Resume last scan** |
 | `logs/<session>/target_notes.json` | Operator notes per BSSID, included in the private report |
-| `logs/<session>/schedule.json` | Scheduled check plans and their bounded run history |
+| `logs/<session>/schedules.json` | Scheduled check plans and their bounded run history |
 | `logs/<session>/wifiangel_bundle_<timestamp>.tar.gz` | Evidence handoff bundle with `SHA256SUMS` |
 | `handshake/<ssid>_<bssid>_<timestamp>/capture_manifest.json` | Advanced handshake session manifest with quality history, deauth strategy, targeted clients, artifacts, and optional hashcat job metadata |
 | `tmp/` | Temporary **`airodump-ng`** prefixes and scratch files |
@@ -684,7 +686,7 @@ python3 -m ruff check app wifi attacks config reports cleanup adapters --select 
 python3 wifiangel.py --doctor               # read-only environment diagnosis
 ~~~
 
-GitHub Actions runs the same suite on Python 3.10 through 3.13 for every push and pull request (`.github/workflows/tests.yml`). It compiles every package, checks the shell launcher with `bash -n`, runs the tests, enforces the coverage floor in `.coveragerc`, lints with `ruff --select F,E9,B` (real errors, undefined names and likely-bug rules) and runs `--doctor`. No job needs a radio, root or network access.
+GitHub Actions runs the same suite on Python 3.10 through 3.13 for every push and pull request (`.github/workflows/tests.yml`). It compiles every package, checks the shell launcher with `bash -n`, runs the tests, checks overall coverage (60%) and separate 75% floors for retention, bundle verification, evidence and structured exports, lints with `ruff --select F,E9,B` (real errors, undefined names and likely-bug rules) and runs `--doctor`. No job needs a radio, root or network access.
 
 ~~~bash
 bash scripts/check_offline.sh

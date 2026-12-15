@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter, deque
+from itertools import islice
+from pathlib import Path
+
+from app.preview import preview_action
 
 from rich import box
 from rich.live import Live
@@ -264,30 +268,39 @@ def _refresh_evidence_manifest(app) -> None:
     instead of silently getting a partial manifest.
     """
     from wifi.artifacts import evidence_path_for
-    from wifi.evidence import build_manifest, write_manifest
+    from wifi.evidence import build_manifest, evidence_files, read_manifest, write_manifest
 
     root = HANDSHAKE_DIR
-    if not root.is_dir():
+    if not root.is_dir() or getattr(app, "dry_run", False):
         return
+    target = evidence_path_for(app.logger.log_dir)
+    if target.exists() or target.is_symlink():
+        if read_manifest(target) is None:
+            app.console.print("[warning]Unreadable evidence manifest preserved.[/]")
+        else:
+            app.console.print("[meta]Existing evidence baseline preserved.[/]")
+        return
+    sources = [Path(row["path"]) for row in getattr(app, "report_attachments", ())
+               if isinstance(row, dict) and row.get("path") and Path(row["path"]).resolve() != root.resolve()]
     try:
-        manifest = build_manifest(root, session_id=app.logger.timestamp)
-        if len(manifest.entries) > EVIDENCE_FILE_LIMIT:
-            manifest = type(manifest)(
-                created=manifest.created,
-                session_id=manifest.session_id,
-                root=manifest.root,
-                entries=manifest.entries[:EVIDENCE_FILE_LIMIT],
-            )
+        selected = list(islice(evidence_files(root, sources), EVIDENCE_FILE_LIMIT + 1))
+        if not selected:
+            return
+        if len(selected) > EVIDENCE_FILE_LIMIT:
             app.console.print(
                 f"[warning]Evidence manifest covers the first {EVIDENCE_FILE_LIMIT} files only.[/]"
             )
-        write_manifest(evidence_path_for(app.logger.log_dir), manifest)
+        manifest = build_manifest(root, session_id=app.logger.timestamp, paths=selected[:EVIDENCE_FILE_LIMIT])
+        write_manifest(target, manifest)
     except (OSError, ValueError) as exc:
+        app.console.print("[warning]Could not publish evidence manifest. Check the session log.[/]")
         app.logger.warning("Evidence manifest could not be written: %s", exc)
 
 
-def run_generate_session_report(app) -> None:
+def run_generate_session_report(app) -> str:
     """Write the current session HTML report from collected logs."""
+    if preview_action(app, "HTML export"):
+        return "refused"
     networks = dict(snapshot_networks(app))
     attachments = list(getattr(app, "report_attachments", []) or [])
     app.console.print(
@@ -300,7 +313,7 @@ def run_generate_session_report(app) -> None:
         "Export", choices=["masked", "private", "cancel"], default="masked", console=app.console
     )
     if choice == "cancel":
-        return
+        return "cancelled"
     # Keep the session's rogue AP findings, notes and capture evidence visible.
     app.logger.rogue_findings = tuple(getattr(app, "rogue_findings", ()) or ())
     notebook = getattr(app, "target_notes", None)
@@ -316,3 +329,4 @@ def run_generate_session_report(app) -> None:
     )
     app.console.print("[success]HTML report saved[/]", literal(path))
     app.logger.info("Session HTML report generated: %s", path)
+    return "ok"

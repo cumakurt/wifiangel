@@ -9,11 +9,15 @@ from __future__ import annotations
 import csv
 import io
 import json
+from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from app.privacy import write_private
+from app.publication import publish_new, remove_if_owned
 from wifi.evidence import EvidenceManifest, manifest_digest
 
 SCHEMA = "wifiangel/report/v1"
@@ -59,11 +63,7 @@ def _network_rows(networks: object) -> list[dict[str, Any]]:
         pairs = list(networks.items())
     else:
         try:
-            pairs = [
-                (item.get("bssid"), item)
-                for item in (networks or ())
-                if isinstance(item, Mapping)
-            ]
+            pairs = [(item.get("bssid"), item) for item in (networks or ()) if isinstance(item, Mapping)]
         except TypeError:
             pairs = []
     rows: list[dict[str, Any]] = []
@@ -315,17 +315,69 @@ def write_csv(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
     write_private(path, buffer.getvalue())
 
 
-def _indexed(items: object, key_fn: Callable[[dict[str, Any]], str]) -> dict[str, dict[str, Any]]:
-    indexed: dict[str, dict[str, Any]] = {}
-    try:
-        source = list(items or ())
-    except TypeError:
-        source = []
-    for item in source:
-        if isinstance(item, Mapping):
-            row = dict(item)
-            indexed[key_fn(row)] = row
-    return indexed
+def write_export_pair(root: Path, payload, rows) -> tuple[Path, Path]:
+    """Publish both files exclusively, with the same revision suffix."""
+    with TemporaryDirectory(dir=root, prefix=".export-") as temp:
+        staged = Path(temp)
+        write_json(staged / "report.json", payload)
+        write_csv(staged / "report.csv", rows)
+        for index in range(8):
+            stem = "wifiangel_report" + (f"_{uuid4().hex[:12]}" if index else "")
+            report, csv_path = root / (stem + ".json"), root / (stem + ".csv")
+            try:
+                identity = publish_new(staged / "report.csv", csv_path)
+            except FileExistsError:
+                continue
+            try:
+                publish_new(staged / "report.json", report)
+            except BaseException as exc:
+                remove_if_owned(csv_path, identity)
+                if isinstance(exc, FileExistsError):
+                    continue
+                raise
+            return report, csv_path
+    raise FileExistsError("Could not allocate an export revision")
+
+
+def _key_part(row, field):
+    return _text(row.get(field)).replace("%", "%25").replace("#", "%23")
+
+
+def _groups(payload, section):
+    groups = {}
+    for row in payload.get(section, []) or ():
+        if not isinstance(row, Mapping):
+            continue
+        if section == "networks":
+            key = _key_part(row, "bssid")
+        else:
+            key = _key_part(row, "module").replace(":", "%3A") + ":" + _key_part(row, "target")
+        groups.setdefault(key, []).append(dict(row))
+    return groups
+
+
+def comparison_indexes(older, newer, section):
+    """Match equal occurrences first, then pair remaining changes deterministically."""
+    left, right = _groups(older, section), _groups(newer, section)
+    before, after = {}, {}
+    for key in sorted(left.keys() | right.keys()):
+        old, new = left.get(key, []), right.get(key, [])
+        positions = defaultdict(deque)
+        for index, row in enumerate(new):
+            positions[json.dumps(row, sort_keys=True)].append(index)
+        matches, removed, used = [], [], set()
+        for row in old:
+            equal = positions.get(json.dumps(row, sort_keys=True))
+            if equal:
+                used.add(equal.popleft())
+                matches.append(row)
+            else:
+                removed.append(row)
+        new = [row for index, row in enumerate(new) if index not in used]
+        for dest, rows in ((before, matches + removed), (after, matches + new)):
+            for index, row in enumerate(rows, 1):
+                dest[key if index == 1 else f"{key}#{index}"] = row
+    return before, after
 
 
 def _changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -337,13 +389,7 @@ def _changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict[s
     }
 
 
-def _diff_section(
-    older: object,
-    newer: object,
-    key_fn: Callable[[dict[str, Any]], str],
-) -> dict[str, Any]:
-    old_index = _indexed(older, key_fn)
-    new_index = _indexed(newer, key_fn)
+def _diff_section(old_index, new_index) -> dict[str, Any]:
     added = sorted(key for key in new_index if key not in old_index)
     removed = sorted(key for key in old_index if key not in new_index)
     changed = []
@@ -357,14 +403,6 @@ def _diff_section(
 def diff_payloads(older: Mapping[str, Any], newer: Mapping[str, Any]) -> dict[str, Any]:
     """Report added, removed and changed networks/results between two payloads."""
     return {
-        "networks": _diff_section(
-            older.get("networks", []),
-            newer.get("networks", []),
-            lambda row: _text(row.get("bssid")),
-        ),
-        "results": _diff_section(
-            older.get("results", []),
-            newer.get("results", []),
-            lambda row: f"{_text(row.get('module'))}:{_text(row.get('target'))}",
-        ),
+        section: _diff_section(*comparison_indexes(older, newer, section))
+        for section in ("networks", "results")
     }

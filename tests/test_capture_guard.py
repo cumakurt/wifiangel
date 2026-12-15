@@ -200,10 +200,10 @@ def test_prompt_scope_records_a_valid_scope(monkeypatch):
 def test_prompt_scope_rejects_a_bad_time_limit(monkeypatch):
     import rich.prompt
 
-    answers = iter(["Cuma", "LAB-42", "soon"])
+    answers = iter(["Cuma", "LAB-42", "soon", "-1", "5"])
     monkeypatch.setattr(rich.prompt.Confirm, "ask", lambda *a, **k: True)
     monkeypatch.setattr(rich.prompt.Prompt, "ask", lambda *a, **k: next(answers))
     app = _app()
     app.console.print = Mock()
-    assert prompt_scope(app, targets=[], interface="wlan0mon") is None
-    app.console.print.assert_called()
+    assert prompt_scope(app, targets=[], interface="wlan0mon").time_limit_minutes == 5
+    assert app.console.print.call_count == 2

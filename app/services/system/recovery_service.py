@@ -13,6 +13,8 @@ from cleanup import remove_evil_twin_nat, remove_mitm_nat
 
 def reconcile_previous_session(app, *, remove_evil_twin=remove_evil_twin_nat, remove_mitm=remove_mitm_nat) -> list[str]:
     """Remove this application's scoped firewall chains left by a killed session."""
+    if getattr(app, "dry_run", False):
+        return []
     problems: list[str] = []
     steps = (
         ("evil twin firewall", remove_evil_twin),

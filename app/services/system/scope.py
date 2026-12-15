@@ -178,12 +178,17 @@ def prompt_scope(app, *, targets: Iterable[str], interface: str) -> SessionScope
         return None
     operator = Prompt.ask("Operator name", console=app.console).strip()
     reference = Prompt.ask("Authorization reference", default="", console=app.console).strip()
-    raw_limit = Prompt.ask("Time limit in minutes (0 = no limit)", default="0", console=app.console).strip()
-    try:
-        limit = max(0, int(raw_limit or "0"))
-    except ValueError:
-        app.console.print("[warning]Time limit must be a whole number of minutes.[/]")
-        return None
+    while True:
+        raw_limit = Prompt.ask("Time limit in minutes (0 = no limit)", default="0", console=app.console).strip()
+        try:
+            limit = int(raw_limit or "0")
+            if limit >= 0:
+                # The recorded deadline must also fit the datetime representation.
+                datetime.now().astimezone() + timedelta(minutes=limit)
+                break
+        except (ValueError, OverflowError):
+            pass
+        app.console.print("[warning]Enter a valid non-negative number of minutes.[/]")
     try:
         return SessionScope(
             operator=_clean(operator, limit=_OPERATOR_LIMIT, field_name="Operator"),
@@ -214,6 +219,9 @@ def write_scope(path: Path, scope: SessionScope) -> None:
 
 def read_scope(path: Path) -> SessionScope | None:
     try:
-        return SessionScope.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        path = Path(path)
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+            return None
+        return SessionScope.from_dict(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError, KeyError):
         return None

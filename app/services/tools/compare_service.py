@@ -22,8 +22,9 @@ from rich.table import Table
 
 from app.privacy import write_private
 from app.ui import BORDER_STYLE
-from config import HANDSHAKE_DIR
-from reports.json_export import SCHEMA, diff_payloads
+from app.session_paths import logs_root
+from config import AUTO_HACK_SESSIONS_DIR, HANDSHAKE_DIR
+from reports.json_export import SCHEMA, comparison_indexes, diff_payloads
 from wifi.hashmerge import MergePlan, plan_merge, write_merged
 
 MAX_EXPORT_BYTES = 8 * 1024 * 1024
@@ -73,29 +74,47 @@ def load_payload(path: Path) -> dict[str, Any]:
         raise ValueError(f"Report is not valid UTF-8: {path}") from exc
     try:
         payload = json.loads(data)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Report is not valid JSON: {path}") from exc
+    _validate_payload(payload, path)
+    return dict(payload)
+
+
+def _validate_payload(payload, path):
     if not isinstance(payload, Mapping):
         raise ValueError(f"Report payload is not a JSON object: {path}")
     schema = payload.get("schema")
     if schema != SCHEMA:
         raise ValueError(f"Unexpected report schema {schema!r} in {path}; expected {SCHEMA!r}")
-    return dict(payload)
+    if not isinstance(payload.get("timestamp", ""), str):
+        raise ValueError("Invalid report timestamp")
+    for section in ("networks", "results", "sessions", "notes", "rogue_findings"):
+        rows = payload.get(section, [])
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"Invalid report section: {section}")
+        for row in rows:
+            if any(isinstance(value, (dict, list)) for value in row.values()):
+                raise ValueError(f"Invalid nested field in {section}")
+            required = {"networks": ("bssid",), "results": ("module", "target")}.get(section, ())
+            if any(not isinstance(row.get(field), str) for field in required):
+                raise ValueError(f"Invalid row identifier in {section}")
 
 
 def find_exports(roots: Iterable[Path], *, limit: int = 50) -> tuple[Path, ...]:
     """Return the newest exported report files under ``roots``, newest first."""
     if limit <= 0:
         return ()
-    found: list[Path] = []
+    found: set[Path] = set()
     for root in roots:
         root = Path(root)
-        if not root.is_dir():
+        if root.is_symlink() or not root.is_dir():
             continue
-        for path in root.rglob(EXPORT_FILENAME):
+        for path in root.rglob("wifiangel_report*.json"):
+            if not re.fullmatch(r"wifiangel_report(?:_[a-f0-9]{12})?\.json", path.name):
+                continue
             if path.is_symlink() or not path.is_file():
                 continue
-            found.append(path)
+            found.add(path)
     ranked: list[tuple[float, str, Path]] = []
     for path in found:
         try:
@@ -104,21 +123,6 @@ def find_exports(roots: Iterable[Path], *, limit: int = 50) -> tuple[Path, ...]:
             continue
     ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return tuple(item[2] for item in ranked[:limit])
-
-
-def _row_index(payload: Mapping[str, Any], section: str) -> dict[str, dict[str, Any]]:
-    key_field = "bssid" if section == "networks" else None
-    index: dict[str, dict[str, Any]] = {}
-    for item in payload.get(section, []) or []:
-        if not isinstance(item, Mapping):
-            continue
-        row = dict(item)
-        if key_field is not None:
-            key = str(row.get(key_field) or "")
-        else:
-            key = f"{row.get('module') or ''}:{row.get('target') or ''}"
-        index[key] = row
-    return index
 
 
 def _pretty(value: object) -> str:
@@ -131,9 +135,7 @@ def _describe_entry(row: Mapping[str, Any] | None) -> str:
     if not row:
         return "-"
     parts = [
-        f"{field}={_pretty(row.get(field))}"
-        for field in ("ssid", "module", "status")
-        if row.get(field)
+        f"{field}={_pretty(row.get(field))}" for field in ("ssid", "module", "status") if row.get(field)
     ]
     return ", ".join(parts) or "-"
 
@@ -154,17 +156,12 @@ def compare_payloads(older: Mapping[str, Any], newer: Mapping[str, Any]) -> tupl
 
     for section in ("networks", "results"):
         section_diff = diff.get(section, {})
-        old_index = _row_index(older, section)
-        new_index = _row_index(newer, section)
+        old_index, new_index = comparison_indexes(older, newer, section)
 
         for key in section_diff.get("added", []):
-            changed_rows.append(
-                CompareRow(section, key, "added", _describe_entry(new_index.get(key)))
-            )
+            changed_rows.append(CompareRow(section, key, "added", _describe_entry(new_index.get(key))))
         for key in section_diff.get("removed", []):
-            changed_rows.append(
-                CompareRow(section, key, "removed", _describe_entry(old_index.get(key)))
-            )
+            changed_rows.append(CompareRow(section, key, "removed", _describe_entry(old_index.get(key))))
         for entry in section_diff.get("changed", []):
             changed_rows.append(
                 CompareRow(section, entry["key"], "changed", _describe_changes(entry.get("changes", {})))
@@ -195,8 +192,7 @@ def summarize_rows(rows: Iterable[CompareRow]) -> dict[str, int]:
 def assessment_trend(older: Mapping[str, Any], newer: Mapping[str, Any]) -> str:
     """Return the one-line result trend computed from result rows only."""
     diff = diff_payloads(older, newer).get("results", {})
-    old_index = _row_index(older, "results")
-    new_index = _row_index(newer, "results")
+    old_index, new_index = comparison_indexes(older, newer, "results")
 
     new_results = len(diff.get("added", []))
     resolved = 0
@@ -212,13 +208,7 @@ def assessment_trend(older: Mapping[str, Any], newer: Mapping[str, Any]) -> str:
 
 
 def _export_roots(app) -> tuple[Path, ...]:
-    roots: list[Path] = []
-    logger = getattr(app, "logger", None)
-    log_dir = getattr(logger, "log_dir", None)
-    if log_dir:
-        roots.append(Path(log_dir))
-    roots.append(Path(HANDSHAKE_DIR))
-    return tuple(dict.fromkeys(roots))
+    return tuple(dict.fromkeys((logs_root(app), HANDSHAKE_DIR, AUTO_HACK_SESSIONS_DIR)))
 
 
 def _timestamp_slug(payload: Mapping[str, Any], path: Path) -> str:
@@ -271,15 +261,12 @@ def _comparison_table(rows: tuple[CompareRow, ...]) -> Table:
     return table
 
 
-def compare_sessions(app) -> None:
+def compare_sessions(app) -> str:
     """Interactively compare two exported reports and optionally save the diff."""
     exports = find_exports(_export_roots(app))
     if len(exports) < 2:
-        app.console.print(
-            "[bold red]At least two report exports are required; found "
-            f"{len(exports)}.[/]"
-        )
-        return
+        app.console.print(f"[bold red]At least two report exports are required; found {len(exports)}.[/]")
+        return "failed"
 
     valid: list[tuple[Path, dict[str, Any]]] = []
     for path in exports:
@@ -290,12 +277,16 @@ def compare_sessions(app) -> None:
 
     if len(valid) < 2:
         app.console.print("[bold red]Fewer than two valid report exports were found.[/]")
-        return
+        return "failed"
 
     paths = tuple(path for path, _ in valid)
     payloads = [payload for _, payload in valid]
     app.console.print(_export_table(paths, payloads))
 
+    return _compare_selection(app, valid)
+
+
+def _compare_selection(app, valid):
     older_choice = Prompt.ask("Older export index", default="2")
     newer_choice = Prompt.ask("Newer export index", default="1")
     try:
@@ -303,19 +294,19 @@ def compare_sessions(app) -> None:
         newer_index = int(newer_choice)
     except (TypeError, ValueError):
         app.console.print("[bold red]Export indexes must be numbers.[/]")
-        return
+        return "failed"
     if not (1 <= older_index <= len(valid) and 1 <= newer_index <= len(valid)):
         app.console.print("[bold red]Export index is out of range.[/]")
-        return
+        return "failed"
     if older_index == newer_index:
         app.console.print("[bold red]Choose two different exports to compare.[/]")
-        return
+        return "failed"
 
     older_path, older_payload = valid[older_index - 1]
     newer_path, newer_payload = valid[newer_index - 1]
     if older_payload.get("schema") != newer_payload.get("schema"):
         app.console.print("[bold red]Report schemas differ; the exports cannot be compared.[/]")
-        return
+        return "failed"
 
     rows = compare_payloads(older_payload, newer_payload)
     app.console.print(_comparison_table(rows))
@@ -327,15 +318,15 @@ def compare_sessions(app) -> None:
     )
     app.console.print(f"[bold]Trend:[/] {assessment_trend(older_payload, newer_payload)}")
 
-    if not Confirm.ask("Write the comparison JSON?", default=False):
-        return
+    if getattr(app, "dry_run", False) or not Confirm.ask("Write the comparison JSON?", default=False):
+        return "ok"
 
     older_label = _timestamp_slug(older_payload, older_path)
     newer_label = _timestamp_slug(newer_payload, newer_path)
     target = newer_path.parent / f"comparison_{older_label}_vs_{newer_label}.json"
     if target.exists() or target.is_symlink():
         app.console.print(f"[warning]Refusing to overwrite existing file: {target}[/]")
-        return
+        return "failed"
 
     document = {
         "schema": SCHEMA,
@@ -355,6 +346,7 @@ def compare_sessions(app) -> None:
     }
     write_private(target, json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     app.console.print(f"[success]Comparison written to {target}[/]")
+    return "ok"
 
 
 def find_hash_files(root: Path) -> tuple[Path, ...]:
@@ -395,9 +387,7 @@ def run_hash_merge(app) -> Path | None:
         return None
 
     plan = plan_merge(inputs)
-    app.console.print(
-        f"[info]{len(plan.inputs)} input file(s), {len(plan.records)} unique record(s).[/]"
-    )
+    app.console.print(f"[info]{len(plan.inputs)} input file(s), {len(plan.records)} unique record(s).[/]")
     app.console.print(_hash_plan_table(plan))
     for warning in plan.warnings:
         app.console.print(f"[warning]{warning}[/]")

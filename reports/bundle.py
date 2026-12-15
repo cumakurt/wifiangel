@@ -12,6 +12,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import stat
 import tarfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -104,14 +106,19 @@ def plan_bundle(
     skipped: list[str] = []
     total_bytes = 0
     limit_hit = False
-    arcnames: set[str] = set()
+    arcnames = {_MANIFEST_NAME, _SUMS_NAME}
 
     for path in _candidate_paths(sources):
         if limit_hit or len(entries) >= max_files:
             limit_hit = True
             skipped.append(str(path))
             continue
-        if path.is_symlink() or not path.is_file():
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.name.endswith((".tar.gz", ".tgz", ".tar"))
+            or any(p.is_symlink() for p in path.parents)
+        ):
             skipped.append(str(path))
             continue
         try:
@@ -124,7 +131,7 @@ def plan_bundle(
             skipped.append(str(path))
             continue
         arcname = _arcname(path, root)
-        if not arcname or arcname in arcnames:
+        if not _valid_name(arcname) or arcname in arcnames:
             skipped.append(str(path))
             continue
         try:
@@ -151,8 +158,7 @@ def _manifest(plan: BundlePlan) -> str:
         "file_count": len(plan.entries),
         "total_bytes": plan.total_bytes,
         "entries": [
-            {"arcname": item.arcname, "size": item.size, "sha256": item.sha256}
-            for item in plan.entries
+            {"arcname": item.arcname, "size": item.size, "sha256": item.sha256} for item in plan.entries
         ],
         "skipped": list(plan.skipped),
     }
@@ -161,8 +167,7 @@ def _manifest(plan: BundlePlan) -> str:
 
 def _sums(plan: BundlePlan) -> str:
     lines = [
-        f"{item.sha256}  {item.arcname}\n"
-        for item in sorted(plan.entries, key=lambda entry: entry.arcname)
+        f"{item.sha256}  {item.arcname}\n" for item in sorted(plan.entries, key=lambda entry: entry.arcname)
     ]
     return "".join(lines)
 
@@ -174,6 +179,30 @@ def _add_bytes(archive: tarfile.TarFile, name: str, data: str) -> None:
     info.mode = 0o600
     info.mtime = 0
     archive.addfile(info, io.BytesIO(payload))
+
+
+def _valid_name(name: str) -> bool:
+    return bool(
+        name
+        and name == name.strip()
+        and not name.startswith("/")
+        and not any(ord(c) < 32 for c in name)
+        and all(part not in ("", ".", "..") for part in name.split("/"))
+    )
+
+
+def _add_item(archive, item):
+    if not _valid_name(item.arcname) or any(p.is_symlink() for p in item.source.parents):
+        raise ValueError("Invalid bundle source")
+    with os.fdopen(os.open(item.source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size != item.size:
+            raise ValueError("Bundle source changed after preview")
+        member = tarfile.TarInfo(item.arcname)
+        member.size = item.size
+        member.mode = 0o600
+        member.mtime = int(info.st_mtime)
+        archive.addfile(member, stream)
 
 
 def write_bundle(plan: BundlePlan, destination: Path) -> Path:
@@ -188,7 +217,7 @@ def write_bundle(plan: BundlePlan, destination: Path) -> Path:
             with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as compressed:
                 with tarfile.open(fileobj=compressed, mode="w|", format=tarfile.PAX_FORMAT) as archive:
                     for item in plan.entries:
-                        archive.add(str(item.source), arcname=item.arcname, recursive=False)
+                        _add_item(archive, item)
                     _add_bytes(archive, _SUMS_NAME, _sums(plan))
                     _add_bytes(archive, _MANIFEST_NAME, _manifest(plan))
         os.chmod(destination, 0o600)
@@ -202,48 +231,93 @@ def write_bundle(plan: BundlePlan, destination: Path) -> Path:
         raise
 
 
+def _checksums(data: bytes) -> dict[str, str]:
+    sums = {}
+    for line in data.decode("utf-8").splitlines():
+        digest, separator, name = line.partition("  ")
+        if (
+            not separator
+            or not re.fullmatch("[0-9a-f]{64}", digest)
+            or not _valid_name(name)
+            or name in sums
+        ):
+            raise ValueError("Malformed or duplicate checksum entry")
+        sums[name] = digest
+    if not sums:
+        raise ValueError("Empty checksum list")
+    return sums
+
+
+def _verify_metadata(metadata, actual):
+    if set(metadata) != {_SUMS_NAME, _MANIFEST_NAME}:
+        raise ValueError("Missing bundle metadata")
+    sums = _checksums(metadata[_SUMS_NAME])
+    for name, digest in sums.items():
+        if name not in actual:
+            raise ValueError(f"missing member: {name}")
+        if actual[name]["sha256"] != digest:
+            raise ValueError(f"checksum mismatch: {name}")
+    if set(sums) != set(actual):
+        raise ValueError("Archive contains unlisted files")
+    _verify_manifest(json.loads(metadata[_MANIFEST_NAME]), actual)
+
+
+def _verify_manifest(manifest, actual):
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("entries"), list):
+        raise ValueError("Invalid bundle manifest")
+    entries = manifest["entries"]
+    if (
+        manifest.get("file_count") != len(actual)
+        or len(entries) != len(actual)
+        or manifest.get("total_bytes") != sum(item["size"] for item in actual.values())
+    ):
+        raise ValueError("Bundle totals do not match")
+    seen = set()
+    for row in entries:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid manifest entry")
+        name = row.get("arcname")
+        if not isinstance(name, str) or name in seen or actual.get(name) != row:
+            raise ValueError(f"Manifest mismatch: {name}")
+        seen.add(name)
+
+
 def verify_bundle(path: Path) -> tuple[bool, tuple[str, ...]]:
-    """Re-read the archive and check every ``SHA256SUMS`` entry."""
-    problems: list[str] = []
+    """Require a one-to-one match between regular files, manifest and checksums."""
+    actual, metadata = {}, {}
+    total = 0
     try:
-        with tarfile.open(Path(path), "r:gz") as archive:
-            names = set(archive.getnames())
-            try:
-                sums_member = archive.getmember(_SUMS_NAME)
-            except KeyError:
-                return False, (f"{_SUMS_NAME} is missing",)
-            stream = archive.extractfile(sums_member)
-            if stream is None:
-                return False, (f"{_SUMS_NAME} is unreadable",)
-            content = stream.read().decode("utf-8", errors="replace")
-            for raw_line in content.splitlines():
-                line = raw_line.strip()
-                if not line:
-                    continue
-                parts = line.split(None, 1)
-                if len(parts) != 2:
-                    problems.append(f"malformed checksum line: {line}")
-                    continue
-                expected, arcname = parts[0].lower(), parts[1].strip()
-                if arcname not in names:
-                    problems.append(f"missing member: {arcname}")
-                    continue
-                member = archive.getmember(arcname)
-                member_stream = archive.extractfile(member)
-                if member_stream is None:
-                    problems.append(f"unreadable member: {arcname}")
-                    continue
-                digest = hashlib.sha256()
-                while True:
-                    chunk = member_stream.read(_CHUNK_SIZE)
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-                if digest.hexdigest() != expected:
-                    problems.append(f"checksum mismatch: {arcname}")
-    except (OSError, tarfile.TarError, EOFError, UnicodeError) as exc:
+        with tarfile.open(Path(path), "r|gz") as archive:
+            for member in archive:
+                name = member.name
+                if (
+                    not member.isfile()
+                    or not _valid_name(name)
+                    or member.size < 0
+                    or name in actual
+                    or name in metadata
+                ):
+                    raise ValueError(f"Unsafe or duplicate member: {name}")
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise ValueError(f"Unreadable member: {name}")
+                with stream:
+                    if name in {_MANIFEST_NAME, _SUMS_NAME}:
+                        if member.size > 8 * _CHUNK_SIZE:
+                            raise ValueError("Bundle metadata exceeds limit")
+                        metadata[name] = stream.read()
+                        continue
+                    total += member.size
+                    if total > _DEFAULT_MAX_BYTES or len(actual) >= _DEFAULT_MAX_FILES:
+                        raise ValueError("Bundle exceeds limits")
+                    digest = hashlib.sha256()
+                    while chunk := stream.read(_CHUNK_SIZE):
+                        digest.update(chunk)
+                    actual[name] = {"arcname": name, "size": member.size, "sha256": digest.hexdigest()}
+        _verify_metadata(metadata, actual)
+    except (OSError, tarfile.TarError, EOFError, ValueError, RecursionError) as exc:
         return False, (str(exc),)
-    return (not problems, tuple(problems))
+    return True, ()
 
 
 __all__ = [

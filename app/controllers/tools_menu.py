@@ -6,6 +6,8 @@ import subprocess
 
 from rich.panel import Panel
 from rich.prompt import Prompt
+
+from app.preview import preview_action
 from rich.table import Table
 from rich.text import Text
 
@@ -120,6 +122,8 @@ def run_tools_menu(app) -> None:
                 else "Choose a listed number."
             )
             app.console.print(f"[warning]{message}[/]")
+            continue
+        if choice != "24" and preview_action(app, ACTIONS[choice]):
             continue
         if choice in {"1", "4", "8", "9", "17", "18"} and not stop_scan(app):
             continue

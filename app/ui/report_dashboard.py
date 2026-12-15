@@ -239,6 +239,29 @@ def _pick(rows: tuple[Entry, ...], raw: str) -> Entry | None:
     return None
 
 
+def _dashboard_command(ui, cmd, base):
+    browser, console = ui.browser, ui.console
+    message = ""
+    if cmd == "/":
+        browser.query = console.input(ui.msg("Ara › ", "Find › ")).strip()
+        browser.update()
+    elif cmd in {"r", "x"}:
+        if cmd == "x":
+            browser.query = ""
+            browser.older_than = None
+        browser.library = read_library(base, older_than=browser.older_than)
+        browser.update()
+    elif cmd == "s":
+        browser.order = {"newest": "oldest", "oldest": "size", "size": "newest"}[browser.order]
+        browser.update()
+    elif cmd in {"n", "p"}:
+        if not browser.move(1 if cmd == "n" else -1):
+            message = ui.msg("Sayfa yok.", "No such page.")
+    else:
+        message = ui.inspect(cmd)
+    return message
+
+
 def run_dashboard(
     *,
     tr: bool = False,
@@ -259,29 +282,65 @@ def run_dashboard(
             if not console.is_terminal:
                 return int(bool(browser.library.skipped))
             cmd = console.input("[menu.key]› [/]").strip().lower()
-            message = ""
             if cmd in {"0", "q"}:
                 return int(bool(browser.library.skipped))
-            if cmd == "/":
-                browser.query = console.input(ui.msg("Ara › ", "Find › ")).strip()
-                browser.update()
-            elif cmd in {"r", "x"}:
-                if cmd == "x":
-                    browser.query = ""
-                    browser.older_than = None
-                browser.library = read_library(base, older_than=browser.older_than)
-                browser.update()
-            elif cmd == "s":
-                browser.order = {"newest": "oldest", "oldest": "size", "size": "newest"}[browser.order]
-                browser.update()
-            elif cmd in {"n", "p"}:
-                if not browser.move(1 if cmd == "n" else -1):
-                    message = ui.msg("Sayfa yok.", "No such page.")
-            else:
-                message = ui.inspect(cmd)
+            message = _dashboard_command(ui, cmd, base)
     except (EOFError, KeyboardInterrupt):
         console.print()
         return int(bool(browser and browser.library.skipped))
+
+
+def _home_panel(ui):
+    library, console, msg = ui.browser.library, ui.console, ui.msg
+    items = (
+        ("1", msg("Raporlar ve karşılaştırma", "Reports and comparison")),
+        ("2", msg("Son raporun özeti", "Latest report summary")),
+        ("3", msg("Ortamı denetle", "Check environment")),
+        ("4", msg("Dil · English", "Language · Türkçe")),
+        ("0", msg("Çıkış", "Exit")),
+    )
+    count = len(library.entries)
+    content = Text.assemble(
+        (msg("Çevrimdışı", "Offline"), "heading"),
+        "  ·  ",
+        f"{count} " + msg("rapor", "reports"),
+        "  ·  ",
+        format_size(ui.browser.total),
+    )
+    if library.skipped:
+        content.append(
+            "\n" + msg("Okunamayan kayıt", "Skipped entries") + f" {library.skipped}", "warning"
+        )
+    content.append("\n")
+    for key, label in items:
+        content.append(f"\n {key}   ", "menu.key")
+        content.append(label)
+    console.print(
+        Panel(
+            content,
+            title="[brand]WiFiAngel[/]",
+            title_align="left",
+            subtitle=msg("Ana menü", "Main menu"),
+            border_style=BORDER_STYLE,
+            width=min(68, console.width),
+        )
+    )
+
+
+def _show_latest(ui):
+    if not ui.browser.library.entries:
+        ui.console.print(ui.msg("Kayıtlı rapor yok.", "No saved reports."), style="warning")
+    elif warning := ui.inspect("1"):
+        ui.console.print(warning, style="warning")
+
+
+def _check_environment(console, check, tr, msg):
+    result = check(tr)
+    console.print(
+        msg("Denetim başarısız.", "Check failed.") if result else msg("Ortam hazır.", "Environment ready."),
+        style="error" if result else "success",
+    )
+    console.input(msg("Enter ile dön › ", "Enter to return › "))
 
 
 def run_home(*, tr: bool, base: Path, check: Callable[[bool], int], console: Console | None = None) -> int:
@@ -296,58 +355,16 @@ def run_home(*, tr: bool, base: Path, check: Callable[[bool], int], console: Con
             ui = Dashboard(console, Browser(library), tr)
             msg = ui.msg
             status = int(bool(library.skipped))
-            items = (
-                ("1", msg("Raporlar ve karşılaştırma", "Reports and comparison")),
-                ("2", msg("Son raporun özeti", "Latest report summary")),
-                ("3", msg("Ortamı denetle", "Check environment")),
-                ("4", msg("Dil · English", "Language · Türkçe")),
-                ("0", msg("Çıkış", "Exit")),
-            )
-            count = len(library.entries)
-            content = Text.assemble(
-                (msg("Çevrimdışı", "Offline"), "heading"),
-                "  ·  ",
-                f"{count} " + msg("rapor", "reports"),
-                "  ·  ",
-                format_size(ui.browser.total),
-            )
-            if library.skipped:
-                content.append(
-                    "\n" + msg("Okunamayan kayıt", "Skipped entries") + f" {library.skipped}", "warning"
-                )
-            content.append("\n")
-            for key, label in items:
-                content.append(f"\n {key}   ", "menu.key")
-                content.append(label)
-            console.print(
-                Panel(
-                    content,
-                    title="[brand]WiFiAngel[/]",
-                    title_align="left",
-                    subtitle=msg("Ana menü", "Main menu"),
-                    border_style=BORDER_STYLE,
-                    width=min(68, console.width),
-                )
-            )
+            _home_panel(ui)
             cmd = console.input("[menu.key]› [/]").strip().lower()
             if cmd in {"0", "q"}:
                 return status
             if cmd == "1":
                 run_dashboard(tr=tr, base=base, console=console)
             elif cmd == "2":
-                if not count:
-                    console.print(msg("Kayıtlı rapor yok.", "No saved reports."), style="warning")
-                elif warning := ui.inspect("1"):
-                    console.print(warning, style="warning")
+                _show_latest(ui)
             elif cmd == "3":
-                result = check(tr)
-                console.print(
-                    msg("Denetim başarısız.", "Check failed.")
-                    if result
-                    else msg("Ortam hazır.", "Environment ready."),
-                    style="error" if result else "success",
-                )
-                console.input(msg("Enter ile dön › ", "Enter to return › "))
+                _check_environment(console, check, tr, msg)
             elif cmd == "4":
                 tr = not tr
             else:

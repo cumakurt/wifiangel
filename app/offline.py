@@ -198,15 +198,13 @@ def main(argv: list[str] | None = None) -> int | None:
         "--sort", choices=["newest", "oldest", "size"], help="sort by modification time or size"
     )
     parser.add_argument("--lang", choices=["en", "tr"], default="en", help="offline labels")
-    parser.add_argument(
+    group.add_argument(
         "--dry-run",
         action="store_true",
         help="start the interactive app without executing any command",
     )
     args = parser.parse_args(argv)
     tr = args.lang == "tr"
-    if args.dry_run:
-        os.environ["WIFIANGEL_DRY_RUN"] = "1"
     if args.older_than is not None and args.older_than < 0:
         parser.error("Gün sayısı negatif olamaz." if tr else "Age must be non-negative.")
     if (
@@ -219,6 +217,10 @@ def main(argv: list[str] | None = None) -> int | None:
             if tr
             else "Filters require --dashboard or --offline without a file."
         )
+    return _dispatch(args, parser, tr)
+
+
+def _dispatch(args, parser, tr):
     environment = Path(__file__).resolve().parents[1] / ".venv"
     base = Path(os.environ.get("WIFIANGEL_REPORT_ROOT", "."))
     if args.health:
@@ -226,28 +228,18 @@ def main(argv: list[str] | None = None) -> int | None:
     if args.doctor:
         return doctor(tr)
     if args.dashboard or args.home:
-        try:
-            from app.ui.report_dashboard import run_dashboard, run_home
-        except ModuleNotFoundError as exc:
-            if exc.name != "rich":
-                raise
-            parser.error(
-                "Bu ekran Rich gerektirir. --offline kullanın."
-                if tr
-                else "Dashboard needs Rich. Use --offline."
-            )
-        if args.home:
-            return run_home(tr=tr, base=base, check=lambda language: health(environment, language))
-        return run_dashboard(
-            tr=tr, base=base, query=args.filter, order=args.sort or "newest", older_than=args.older_than
-        )
+        return _dashboard(args, parser, tr, environment, base)
     if args.offline is None:
         if args.dry_run:
             from app.main import main as interactive
 
-            return interactive()
+            return interactive(preview=True)
         parser.print_help()
         return
+    return _reports(args, parser, tr, base)
+
+
+def _reports(args, parser, tr, base):
     if args.offline:
         try:
             lines = preview(Path(args.offline), tr=tr)
@@ -266,3 +258,21 @@ def main(argv: list[str] | None = None) -> int | None:
     if library.skipped:
         print("Okunamayan kayıt" if tr else "Skipped entries", library.skipped, file=sys.stderr)
         return 1
+
+
+def _dashboard(args, parser, tr, environment, base):
+    try:
+        from app.ui.report_dashboard import run_dashboard, run_home
+    except ModuleNotFoundError as exc:
+        if exc.name != "rich":
+            raise
+        parser.error(
+            "Bu ekran Rich gerektirir. --offline kullanın."
+            if tr
+            else "Dashboard needs Rich. Use --offline."
+        )
+    if args.home:
+        return run_home(tr=tr, base=base, check=lambda language: health(environment, language))
+    return run_dashboard(
+        tr=tr, base=base, query=args.filter, order=args.sort or "newest", older_than=args.older_than
+    )

@@ -10,6 +10,8 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
 
+from app.preview import preview_action
+from app.session_paths import logs_root, session_dir, is_log_session
 from app.ui import BORDER_STYLE
 from app.ui.components import literal
 from attacks.hashcat_jobs import HashcatJobStore
@@ -17,10 +19,9 @@ from config import (
     AUTO_HACK_SESSIONS_DIR,
     DEFAULT_WORDLIST,
     HANDSHAKE_DIR,
-    LOGS_ROOT,
     TMP_DIR,
 )
-from reports.json_export import csv_rows, export_payload, write_csv, write_json
+from reports.json_export import csv_rows, export_payload, write_export_pair
 from wifi.artifacts import evidence_path_for
 from wifi.evidence import (
     build_manifest,
@@ -43,7 +44,9 @@ from wifi.timeline import build_timeline
 
 def run_session_browser(app) -> None:
     """Use one disk snapshot until refresh. Page numbers refer to visible rows."""
-    all_rows = _load_sessions()
+    if preview_action(app, "Session browser"):
+        return
+    all_rows = _load_sessions(app)
     matches = all_rows
     query = ""
     page = 0
@@ -57,7 +60,7 @@ def run_session_browser(app) -> None:
         if choice == "0":
             return
         if choice == "1":
-            all_rows = _load_sessions()
+            all_rows = _load_sessions(app)
             matches = [r for r in all_rows if not query or query in _search_text(r)]
             continue
         if choice == "/":
@@ -82,22 +85,25 @@ def run_session_browser(app) -> None:
             app.console.print("[warning]Choose a listed option or available page.[/]")
             continue
         session = _select_session(app, sessions)
-        if not session:
-            continue
-        if choice == "2":
-            _print_session_detail(app, session)
-        elif choice == "3":
-            _revalidate(app, session)
-        elif choice == "4":
-            _queue_hashcat(app, session)
-        elif choice == "5":
-            _attach(app, session)
-        elif choice == "7":
-            _verify_evidence(app, session)
-        elif choice == "8":
-            _export_session(app, session)
-        elif choice == "9":
-            _show_timeline(app, session)
+        _session_action(app, session, choice)
+
+
+def _session_action(app, session, choice):
+    if not session:
+        return
+    if session.kind == "logs" and choice in {"3", "4", "5", "7"}:
+        app.console.print("[warning]Log sessions support details, export and timeline only.[/]")
+        return
+    actions = {
+        "2": _print_session_detail,
+        "3": _revalidate,
+        "4": _queue_hashcat,
+        "5": _attach,
+        "7": _verify_evidence,
+        "8": _export_session,
+        "9": _show_timeline,
+    }
+    actions[choice](app, session)
 
 
 def render_session_page(app, sessions, page, count, total):
@@ -145,14 +151,24 @@ def manage_attachments(app):
     app.console.print("[meta]No attachments.[/]")
 
 
-def _load_sessions() -> list[LabSession]:
+def _load_sessions(app) -> list[LabSession]:
     store = HashcatJobStore(TMP_DIR / "hashcat_jobs.json")
-    return discover_lab_sessions(
+    base = logs_root(app)
+    sessions = discover_lab_sessions(
         handshake_dir=HANDSHAKE_DIR,
         auto_hack_dir=AUTO_HACK_SESSIONS_DIR,
-        mitm_dir=LOGS_ROOT / "mitm",
+        mitm_dir=base / "mitm",
         hashcat_jobs=store.list_jobs(),
     )
+    if base.is_dir() and not base.is_symlink():
+        for root in base.iterdir():
+            if root.is_symlink() or not root.is_dir() or not is_log_session(root):
+                continue
+            status = "current" if root == session_dir(app) else "saved"
+            sessions.append(
+                LabSession("logs", str(root), root.name, root.stat().st_mtime, status, "", "Session logs")
+            )
+    return sorted(sessions, key=lambda item: item.modified, reverse=True)
 
 
 def _print_session_table(app, sessions: list[LabSession]) -> None:
@@ -205,7 +221,9 @@ def _select_session(app, sessions: list[LabSession]) -> LabSession | None:
 
 
 def _print_session_detail(app, session: LabSession) -> None:
-    table = Table(show_header=False, box=box.MINIMAL, border_style=BORDER_STYLE, title="[heading]Session[/]")
+    table = Table(
+        show_header=False, box=box.MINIMAL, border_style=BORDER_STYLE, title="[heading]Session[/]"
+    )
     table.add_column("Field", style="cyan", no_wrap=True)
     table.add_column("Value", style="white")
     table.add_row("Kind", literal(session.kind))
@@ -235,7 +253,9 @@ def _queue_hashcat(app, session: LabSession) -> None:
         return
     hash_file = pick_hash_file(Path(session.path), session.hash_file)
     if not hash_file or Path(hash_file).suffix.lower() not in HASH_SUFFIXES:
-        app.console.print("[warning]No .22000/.16800 hash file on this session. Capture or convert first.[/]")
+        app.console.print(
+            "[warning]No .22000/.16800 hash file on this session. Capture or convert first.[/]"
+        )
         return
     if not DEFAULT_WORDLIST.exists():
         app.console.print(f"[warning]Default wordlist missing: {DEFAULT_WORDLIST}[/]")
@@ -272,19 +292,30 @@ def _verify_evidence(app, session: LabSession) -> None:
     if not root.is_dir():
         app.console.print("[warning]The session directory is missing; it was not modified.[/]")
         return
+    if preview_action(app, "Evidence verification"):
+        return
+    if not Path(session.path).is_dir() or root.is_symlink():
+        app.console.print("[warning]Select a session directory to verify its evidence.[/]")
+        return
     manifest_path = evidence_path_for(root)
     manifest = read_manifest(manifest_path)
     if manifest is None:
+        if manifest_path.exists() or manifest_path.is_symlink():
+            app.console.print("[error]Invalid or unreadable evidence manifest. Original preserved.[/]")
+            return
         manifest = build_manifest(root, session_id=root.name)
         try:
             write_manifest(manifest_path, manifest)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             app.console.print(f"[warning]Could not write the evidence manifest: {exc}[/]")
             return
         app.console.print("[success]Evidence manifest written[/]", literal(manifest_path))
     else:
         app.console.print("[meta]Loaded existing evidence manifest[/]", literal(manifest_path))
-    result = verify_manifest(manifest, root)
+    _show_verification(app, manifest, verify_manifest(manifest, root))
+
+
+def _show_verification(app, manifest, result):
     app.console.print(
         f"matched {result.matched} · changed {len(result.changed)} · "
         f"missing {len(result.missing)} · extra {len(result.extra)}"
@@ -306,7 +337,37 @@ def _verify_evidence(app, session: LabSession) -> None:
         app.console.print("[warning]Evidence verification failed. Files were not changed.[/]")
 
 
+def _session_data(app, root: Path, *, directory: bool):
+    from app.services.network.scan_store import read_snapshot, networks_from_payload, default_snapshot_path
+    from app.services.system.notes import load, notes_path
+    from app.services.system.scope import read_scope, scope_path
+    from app.services.runtime_helpers import snapshot_networks
+
+    if not directory:
+        return {}
+    scope = read_scope(scope_path(root))
+    notes = load(notes_path(root)).all()
+    evidence = read_manifest(evidence_path_for(root))
+    active = session_dir(app)
+    if active is not None and active.resolve() == root.resolve():
+        notebook = getattr(app, "target_notes", None)
+        return dict(
+            networks=dict(snapshot_networks(app)),
+            scope=scope or app.logger.scope,
+            notes=notebook.all() if notebook is not None else notes,
+            evidence=evidence,
+            results=app.logger.results,
+            rogue_findings=getattr(app, "rogue_findings", ()),
+        )
+    snapshot = read_snapshot(default_snapshot_path(root))
+    if snapshot is None:
+        app.console.print("[meta]No saved network snapshot. Missing fields remain empty.[/]")
+    return dict(networks=networks_from_payload(snapshot), scope=scope, notes=notes, evidence=evidence)
+
+
 def _export_session(app, session: LabSession) -> None:
+    if preview_action(app, "Session export"):
+        return
     if session.kind == KIND_MITM:
         app.console.print("[warning]MITM-only logs have no network or assessment rows to export.[/]")
         return
@@ -314,31 +375,14 @@ def _export_session(app, session: LabSession) -> None:
     if not root.is_dir():
         app.console.print("[warning]The session directory is missing; nothing was exported.[/]")
         return
-    from app.services.system.scope import read_scope, scope_path
-    from wifi.rogue_ap import analyze_rogue_aps
-
-    networks = dict(getattr(app, "networks", {}) or {})
-    try:
-        rogue_findings = analyze_rogue_aps(networks)
-    except Exception:
-        rogue_findings = ()
-    logger = getattr(app, "logger", None)
-    scope = read_scope(scope_path(root))
-    if scope is None:
-        candidate = getattr(logger, "scope", None)
-        if isinstance(candidate, dict) or hasattr(candidate, "to_dict"):
-            scope = candidate
-    results = getattr(logger, "results", [])
-    if not isinstance(results, (list, tuple)):
-        results = []
+    selected = Path(session.path)
+    if not selected.exists() or selected.is_symlink() or any(p.is_symlink() for p in selected.parents):
+        app.console.print("[warning]Invalid session source. Nothing exported.[/]")
+        return
     payload = export_payload(
         timestamp=datetime.now().astimezone().isoformat(timespec="seconds"),
-        scope=scope,
-        networks=networks,
         sessions=[session.to_report_row()],
-        evidence=read_manifest(evidence_path_for(root)),
-        rogue_findings=rogue_findings,
-        results=results,
+        **_session_data(app, root, directory=selected.is_dir()),
     )
     rows = csv_rows(payload)
     if not rows:
@@ -352,11 +396,8 @@ def _export_session(app, session: LabSession) -> None:
                 "detail": session.detail,
             }
         ]
-    json_path = root / "wifiangel_report.json"
-    csv_path = root / "wifiangel_report.csv"
     try:
-        write_json(json_path, payload)
-        write_csv(csv_path, rows)
+        json_path, csv_path = write_export_pair(root, payload, rows)
     except OSError as exc:
         app.console.print(f"[warning]Export failed: {exc}[/]")
         return

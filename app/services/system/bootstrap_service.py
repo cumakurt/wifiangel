@@ -15,6 +15,8 @@ from app.services.system.recovery_service import reconcile_previous_session
 
 def initialize_adapter(app, required_binaries) -> None:
     """Validate tools, select wireless interface and set adapter state."""
+    if getattr(app, "dry_run", False):
+        return
     try:
         required_tools = list(required_binaries)
         missing_tools = app.wifi_adapter.missing_tools(required_tools)
@@ -61,7 +63,8 @@ def initialize_adapter(app, required_binaries) -> None:
 
         app.console.print(f"[success]OK[/] [meta]Adapter ready[/]  [cyan]{app.interface_name}[/]")
         app.logger.info(f"WiFi adapter initialized: {app.interface_name}")
-        reconcile_previous_session(app)
+        if reconcile_previous_session(app):
+            app._recovery_failed = True
     except (KeyboardInterrupt, EOFError):
         app.console.print("[warning]Startup cancelled.[/]")
         sys.exit(130)

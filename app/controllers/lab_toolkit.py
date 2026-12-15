@@ -12,6 +12,8 @@ from typing import Callable
 
 from rich.prompt import Prompt
 
+from app.preview import preview_action
+
 from app.ui import render_menu_panel
 
 # (key, label, loader) where the loader returns the callable to invoke.
@@ -64,6 +66,8 @@ def run_lab_toolkit(app) -> None:
         loader = actions.get(choice)
         if loader is None:
             app.console.print("[warning]Choose a listed number.[/]")
+            continue
+        if choice not in {"1", "2", "6", "8"} and preview_action(app, dict(toolkit_entries())[choice]):
             continue
         try:
             action = loader()
