@@ -7,12 +7,15 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from app.privacy import log_line, private_dir
 from config.defaults import LOGS_ROOT
 from reports import generate_security_report
+
+if TYPE_CHECKING:
+    from app.services.system.scope import SessionScope
 
 
 class _PrivateLog(logging.FileHandler):
@@ -56,6 +59,9 @@ class Logger:
         self.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid4().hex[:8]
         self.log_dir = private_dir(LOGS_ROOT) / self.timestamp
         self.log_dir.mkdir(mode=0o700)
+        self.scope: SessionScope | None = None
+        self.results: list[dict[str, str]] = []
+        self.rogue_findings: tuple = ()
         self._streams = []
         self.logger = self._stream("main", "levelname", "message")
         self.attack_logger = self._stream("attacks", "attack_type", "message")
@@ -149,6 +155,20 @@ class Logger:
     def debug(self, msg: object, *args: object, **kwargs: Any) -> None:
         self.logger.debug(msg, *args, **kwargs)
 
+    def set_scope(self, scope: SessionScope) -> None:
+        """Store the authorized-test scope next to the session logs."""
+        from app.services.system.scope import scope_path, write_scope
+
+        self.scope = scope
+        write_scope(scope_path(self.log_dir), scope)
+
+    def record_result(self, module: str, target: str, status: str, detail: str = "") -> None:
+        """Keep a bounded in-memory list of assessment outcomes for the report."""
+        self.results.append(
+            {"module": str(module), "target": str(target), "status": str(status), "detail": str(detail)}
+        )
+        del self.results[:-200]
+
     def generate_report(
         self,
         networks: dict | None = None,
@@ -156,10 +176,19 @@ class Logger:
         *,
         masked: bool = True,
     ) -> Path:
+        from wifi.artifacts import evidence_path_for
+        from wifi.evidence import read_manifest
+
+        evidence_file = evidence_path_for(self.log_dir)
+        evidence = read_manifest(evidence_file) if evidence_file.exists() else None
         return generate_security_report(
             self.log_dir,
             self.timestamp,
             networks=networks,
             lab_sessions=lab_sessions,
             masked=masked,
+            scope=self.scope,
+            evidence=evidence,
+            results=self.results,
+            rogue_findings=self.rogue_findings or None,
         )

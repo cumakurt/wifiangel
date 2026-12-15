@@ -123,6 +123,7 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | **20** | **Probe SSIDs (client PNL)** | Rank SSIDs from airodump-ng **Probed ESSIDs**, including unassociated stations. The top usable name is the Evil Twin default when no broadcast target SSID is selected. |
 | **21** | **Session browser** | Browse `handshake/`, `auto_hack_sessions/`, `logs/mitm/`, and hashcat jobs. Re-validate artifacts, queue a dictionary hashcat job, or attach rows to the Tools 19 HTML report. |
 | **22** | **Rogue AP detector** | Defensive analysis over the scan snapshot (plus a bounded live sniff when the radio is monitoring): duplicate SSID from several BSSIDs, an **open clone** of a secured SSID, locally administered (spoofed) AP MACs, probed SSIDs advertised by many BSSIDs, WPS on open networks, and deauth floods. Findings are severity-ranked and logged. |
+| **23** | **Import external scan** | Imports a **Kismet `.netxml`**, **Wigle CSV** or **airodump CSV** file, previews the parsed networks, and merges them into the current network list without overwriting richer existing records. Every import writes a provenance record (`logs/<session>/imports.json`: format, path, SHA-256, count) and refuses symlinks, unknown formats and files above 8 MiB. |
 
 ### Automated assessment workflow
 
@@ -146,13 +147,24 @@ Automated **lab-style** pipeline. Legal-use confirmation is requested once at st
 - The lab captive portal bounds the request body, the stored hit list and concurrent connections, and rejects oversized bodies with `413`.
 - Closing an idle menu does not reset the adapter or restart NetworkManager. The shutdown routine retries a failed child process or adapter recovery once for transient errors. Long-lived children started by scans, capture, labs and MITM are registered with `CommandRunner`, so exit attempts to reap all of them. A persistent failure gives a nonzero exit status.
 
+### Evidence, scope and reporting
+
+| Area | What it does |
+|------|----------------|
+| **Session scope** | At startup the app asks once for an operator name, an authorization reference and an optional time limit, then stores it as `scope.json` in the session log directory (owner-only). The scope appears in the private report and the JSON export, so an assessment carries its authorization record. Declining is allowed and recorded as "no scope record". |
+| **Evidence chain** | `wifi/evidence.py` hashes every capture artifact (SHA-256, sorted relative paths, bounded file count) into `capture_manifest.evidence.json` with a stable `manifest_digest`. `Tools → Session browser → 7 Verify evidence` writes the manifest when none exists, otherwise loads it, re-hashes the tree and reports matched/changed/missing/extra. Nothing is ever deleted or "repaired" automatically; a changed file is a loud warning, not a silent fix. |
+| **Report content** | The private HTML export now includes the session scope, capture evidence (file, size, shortened SHA-256, digest), rogue AP findings, an assessment-results table (module, target, status, detail), a defender-guidance column in the playbook and a merged timeline. Masked exports keep omitting identifiers, logs and evidence, and say that a private export is required for them. |
+| **Assessment results** | Handshake, PMKID, hybrid, WEP, SAE and EAP runs record a bounded result row (module, target, status, detail) through the logger, so the report and the JSON export answer "what did this session actually achieve?" without reading raw logs. |
+| **JSON/CSV export** | `reports/json_export.py` writes a stable `wifiangel/report/v1` payload, a flat CSV with a `section` column, and a `diff_payloads` helper for comparing two assessments (added/removed/changed networks and results). Files are owner-only. |
+| **Timeline** | `wifi/timeline.py` merges the tab-separated session logs, manifest milestones and session rows into one chronological, bounded, redacted list, used by both the session browser and the private report. |
+
 ### Bands, 6 GHz and the defender view
 
 | Area | What it does |
 |------|----------------|
 | **Band model** | `wifi/bands.py` maps channel numbers to 2.4, 5 and **6 GHz** bands. Channel numbers overlap between bands, so an explicit band hint wins; above 177 the band is unambiguous, and 1-14 only means 2.4 GHz without a hint. |
 | **6 GHz lab AP** | `hostapd` configs derive `hw_mode` from the band and, for 6 GHz, emit `band=6g`, `ieee80211ax=1` and `he_oper_chwidth=0` instead of HT parameters. The Evil Twin and SAE downgrade labs accept 6 GHz channels when the target record carries a 6 GHz band hint. |
-| **Radio capability** | The adapter info view reports the bands found in `iw phy`, including whether the radio supports 6 GHz. 6 GHz **scanning** still depends on an `airodump-ng` build with 6 GHz support; the scan band stays `abg`, so a 6 GHz-only AP is not discovered yet. |
+| **Radio capability** | The adapter info view reports the bands found in `iw phy`, including whether the radio supports 6 GHz. **Scanning** 6 GHz is opt-in (main menu option **9** or `scan_band = "abg6"` in the config file) and requires an `airodump-ng` build with 6 GHz support; the default stays `abg`. |
 | **Adaptive plan** | 6 GHz channels appear in the channel plan only when a record has a 6 GHz band hint and 6 GHz is requested, so a low-numbered 2.4 GHz channel is never mistaken for a 6 GHz one. |
 | **Defender view** | Every assessment playbook now shows what the activity looks like to a defender, how to detect it (WIDS/IDS rule idea) and how to remove the exposure. The mapping lives in `app/defense.py`, is static and contains no target data, and it is covered by a test that keeps its module ids in sync with the playbook. |
 
@@ -176,6 +188,10 @@ These behaviors are covered by regression tests and hold even when a tool misbeh
 | EAP scope | MSCHAPv2 extraction only reads a local lab capture, writes evidence with mode 0600, and never contacts a real 802.1X network. |
 | Read-only defense | The rogue AP detector and the WPS PIN checker never change adapter state or transmit frames; the detector sniffs for a bounded window only. |
 | Band ambiguity | A band is never inferred from an ambiguous low channel number when a hint exists, and 6 GHz is opt-in in the channel plan. |
+| Dry-run safety | In rehearsal mode `CommandRunner` spawns nothing and touches no files; the journal is bounded and reviewable. |
+| Evidence integrity | Verification is read-only; changed or missing artifacts are reported with their relative path and never overwritten. |
+| Scope handling | The authorization record is validated (no control characters, bounded lengths), stored owner-only, and redacted through the existing privacy helper. |
+| Watchdog | A capture or scan stops with an actionable message when the interface disappears or leaves monitor mode; recovery never resurrects a stale session. |
 
 ---
 
@@ -194,6 +210,31 @@ pip install -r requirements.txt
 ```
 
 Installed packages: `rich`, `scapy`, `netifaces`, `bleak`, `zeroconf`.
+
+### Configuration file
+
+Behavior can be tuned without editing code. Precedence, lowest to highest:
+
+1. `config/defaults.py` (code defaults)
+2. an optional TOML file
+3. `WIFIANGEL_<SETTING>` environment variables
+4. explicit values passed by the caller
+
+~~~bash
+cp wifiangel.toml.example wifiangel.toml   # optional; also WIFIANGEL_CONFIG=/path
+~~~
+
+Only a small, documented set is configurable (scan band, theme, dry-run, timeouts, capture windows, and the data/wordlist paths). Unknown keys and out-of-range values are a hard error, so a typo never changes behavior silently. `wifiangel.toml` is gitignored; the example file documents every key. Python 3.10 has no `tomllib`, so the loader falls back to a strict parser for the documented subset (section headers, strings, integers, floats, booleans, comments).
+
+```toml
+[wifiangel]
+scan_band = "abg6"
+dry_run = false
+command_timeout_seconds = 15.0
+
+[wifiangel.paths]
+wordlist = "wordlists/1mil-AD-passwords.txt"
+```
 
 ### System tools
 
@@ -296,6 +337,9 @@ The launcher:
 | **5** | Open **Tools** submenu |
 | **6** | Run **Automated assessment workflow** |
 | **7** | Switch the capture adapter back to **managed mode** |
+| **8** | Toggle **dry-run rehearsal** (records every command instead of running it) |
+| **9** | Cycle the **scan band** (`abg` / `abg6`) |
+| **l** | Switch the menu language (**English** / **Türkçe**) |
 | **0** | **Exit** (stops background work and attempts pending session recovery) |
 
 ~~~text
@@ -311,6 +355,9 @@ The launcher:
 │    5  Tools                                                                  │
 │    6  Automated assessment workflow                                          │
 │    7  Switch to managed mode                                                 │
+│    8  Toggle dry-run rehearsal                                               │
+│    9  Scan band: abg (abg / abg6)                                            │
+│    l  Language: English                                                      │
 │    0  Exit                                                                   │
 │                                                                              │
 ╰──────────────────────────────────────────────────── Enter the option number ─╯
@@ -321,6 +368,12 @@ The launcher:
 While a scan is running, the same menu shows a `LIVE` banner and the **Networks in range** table. The menu holds the prompt while the scan runs instead of reading input over the live table, so drawing and input never interleave; **Ctrl+C** stops the scan and returns to the menu.
 
 ![Main menu with live scan](images/main_menu_scan.png)
+
+### Rehearsal and band controls
+
+- **8 Toggle dry-run rehearsal** puts the whole application in a rehearsal mode: the menu shows a `DRY RUN` marker, `CommandRunner` records every argv it *would* execute (bounded to the last 200, reviewable in the session log) and nothing is spawned, written or changed. Toggling it off reports how many commands were recorded. It works for every module because it lives in the runner, not in individual flows. `./run.sh --dry-run` or `WIFIANGEL_DRY_RUN=1` starts directly in that mode.
+- **9 Scan band** cycles `abg` → `abg6`. `abg6` needs an `airodump-ng` build with 6 GHz support; without it the scan simply reports nothing extra. A surviving 6 GHz AP is only tagged with a band hint when its channel is unambiguous (above 177), because low channel numbers overlap the other bands and the CSV has no band column.
+- **l** switches the menu language between English and Turkish. Machine-readable output (logs, JSON/CSV, argv, file names) stays English so scripts and evidence remain stable.
 
 ### Select target
 
@@ -385,6 +438,7 @@ Option **5** opens diagnostics, RF helpers, HTML report, probe SSIDs, and the se
 │ 18  Network hopper                                                           │
 │ 20  Probe SSIDs                                                              │
 │ 22  Rogue AP detector                                                        │
+│ 23  Import external scan                                                     │
 ╰─────────────────────────────────────────────────────────────── 0  Main menu ─╯
 ~~~
 
@@ -433,7 +487,20 @@ Probe SSIDs from airodump-ng **Probed ESSIDs** (Evil Twin default SSID source):
 
 ![Probe SSIDs](images/probe_ssids.png)
 
-The session browser keeps row numbers visible and collapses the date and kind columns on smaller terminals. It uses a cached list. Press n or p to change pages, / to filter by date or label and 1 to refresh. Option 6 reviews, removes or clears report attachments.
+The session browser keeps row numbers visible and collapses the date and kind columns on smaller terminals. It uses a cached list. Press n or p to change pages, / to filter by date or label and 1 to refresh.
+
+| Option | Action |
+|--------|--------|
+| 2 | Session detail |
+| 3 | Re-validate the capture artifacts |
+| 4 | Queue a dictionary hashcat job for the session hash |
+| 5 | Attach the session to the next HTML report |
+| 6 | Review, remove or clear report attachments |
+| 7 | **Verify evidence**: create the manifest when absent, otherwise compare the session tree with `capture_manifest.evidence.json`, then print matched/changed/missing/extra and the manifest digest. It never deletes or repairs a file |
+| 8 | **Export JSON/CSV** next to the session for machine use and diffing |
+| 9 | **Timeline**: merged, chronologically sorted events from logs, manifest and the session row (bounded and redacted) |
+
+The JSON payload has a stable `schema`, sorted keys and no raw log lines; the CSV is one flat row per network/result with a `section` column, so two exports can be compared with a normal diff. Export and manifest files are owner-only (`0600`).
 
 ~~~text
                     Sessions
@@ -448,6 +515,11 @@ The session browser keeps row numbers visible and collapses the date and kind co
 1 Refresh  2 Details  3 Re-validate  4 Queue  5 Attach
 6 Manage attachments  0 Back
 ~~~
+
+### External scans and language
+
+- **Tools 23 Import external scan** accepts a Kismet `.netxml`, a Wigle CSV or an airodump CSV, previews the networks and merges them after confirmation. Existing records are kept and only missing fields are filled, so an imported file cannot downgrade richer live data. Each import appends a provenance entry with the file's SHA-256 to `logs/<session>/imports.json`; symlinks, unknown formats and files over 8 MiB are refused.
+- **Language** (`l` in the main menu, or `WIFIANGEL_LANG`) switches menu labels between English and Turkish. Log lines, JSON/CSV, argv and file names stay English, so evidence and scripts remain stable; any missing translation falls back to English rather than showing a blank label.
 
 ### Automated assessment
 
@@ -507,6 +579,9 @@ See [Using the application](#using-the-application) for current text examples. T
 | `handshake/` | Handshake `.cap` / related capture material |
 | `handshake/wep/` | WEP PTW captures, kept for a manual retry when no key was recovered |
 | `handshake/eap/` | Owner-only EAP lab MSCHAPv2 evidence (`mschapv2_*.txt` plus a JSON manifest) |
+| `handshake/**/capture_manifest.evidence.json` | SHA-256 evidence manifest for a capture tree (path, size, digest) |
+| `logs/<session>/scope.json` | Authorized-test scope record (operator, reference, targets, time limit) |
+| `logs/<session>/imports.json` | Provenance of imported external scan files (format, path, SHA-256, count) |
 | `handshake/<ssid>_<bssid>_<timestamp>/capture_manifest.json` | Advanced handshake session manifest with quality history, deauth strategy, targeted clients, artifacts, and optional hashcat job metadata |
 | `tmp/` | Temporary **`airodump-ng`** prefixes and scratch files |
 | `auto_hack_sessions/` | Timestamped automated assessment outputs and reports |
@@ -527,6 +602,12 @@ See [Using the application](#using-the-application) for current text examples. T
 | `app/ui/` | Rich theme (`theme.py`) and shared widgets (`components.py`) |
 | `app/logger.py` | File logging and report hook |
 | `app/defense.py` | Static defender guidance for each playbook module (offline safe) |
+| `app/i18n.py` | English/Turkish menu catalog with an English fallback |
+| `wifi/evidence.py` | SHA-256 evidence manifest, verification and stable digest |
+| `wifi/timeline.py` | Chronological, redacted session timeline |
+| `wifi/importers.py` | Kismet/Wigle/airodump import parsing |
+| `reports/json_export.py` | Stable JSON/CSV export and payload diff |
+| `config/settings.py` | Layered settings loader (defaults → TOML → env → overrides) |
 | `adapters/system_tools/` | `CommandRunner`, `WiFiAdapterManager`, speed/ping helpers |
 | `attacks/` | External command builders, output parsers, and hashcat job store |
 | `wifi/` | `airodump-ng` CSV parsing, band model, frame helpers, capture quality, artifact indexing, telemetry, rogue AP rules, WPS PIN helpers and profiling |
@@ -542,6 +623,16 @@ See [Using the application](#using-the-application) for current text examples. T
 ## Development
 
 The offline checks run in both terminal themes with warnings treated as errors. They use synthetic data and simulated system results. They do not require an adapter. Use a Python environment with pytest and Rich.
+
+Development and CI dependencies live in `requirements-dev.txt` (`pytest`, `pytest-cov`, `hypothesis`).
+
+~~~bash
+python3 -m pip install -r requirements-dev.txt
+python3 -m pytest tests -q                 # the suite only
+python3 -m pytest tests -q --cov            # with the coverage floor
+~~~
+
+GitHub Actions runs the same suite on Python 3.10 through 3.13 for every push and pull request (`.github/workflows/tests.yml`). It compiles every package, checks the shell launcher with `bash -n`, runs the tests, and enforces the coverage floor in `.coveragerc`. No job needs a radio, root or network access.
 
 ~~~bash
 bash scripts/check_offline.sh
@@ -559,7 +650,7 @@ Full project suite (requires additional dependencies outside the offline profile
 python -m pytest
 ```
 
-The suite includes regression coverage for the safety guarantees above: PMKID target matching, recursive capture discovery, radio serialization, bounded tool output, corrupt job-store refusal, Evil Twin mode rollback and band-aware channels, portal bounds, and netmask-aware MITM ranges. The newer modules add their own cases: WEP command construction and key validation, SAE target matching and downgrade config, MSCHAPv2 payload parsing and evidence permissions, rogue AP rules, WPS checksum/PIN derivation, the 6 GHz band model, and defender-guidance coverage for every playbook module (467 tests at the time of writing). All of it runs offline with mocked tools.
+The suite includes regression coverage for the safety guarantees above: PMKID target matching, recursive capture discovery, radio serialization, bounded tool output, corrupt job-store refusal, Evil Twin mode rollback and band-aware channels, portal bounds, and netmask-aware MITM ranges. The newer modules add their own cases: WEP command construction and key validation, SAE target matching and downgrade config, MSCHAPv2 payload parsing and evidence permissions, rogue AP rules, WPS checksum/PIN derivation, the 6 GHz band model, defender-guidance coverage for every playbook module, the layered settings loader, property-based parser tests, evidence verification, JSON/CSV export and the capture guard (624 tests at the time of writing). All of it runs offline with mocked tools.
 
 Refresh README screenshots (needs Chromium + ImageMagick):
 
@@ -582,6 +673,13 @@ This section summarizes recent behavior changes. It documents current behavior; 
 - **Tools 17 → 16 — WPS PIN and lockout checker**: default-PIN candidates plus `reaver` lockout/progress parsing.
 - **6 GHz / Wi-Fi 6E**: band model, 6 GHz `hostapd` AP configuration, `iw phy` band reporting and opt-in 6 GHz channel-plan entries.
 - **Defender view**: every playbook now shows the detection and hardening guidance for the recommended module.
+
+### Delivery and tooling
+
+- **Configuration file** with explicit precedence (defaults → TOML → env → overrides), strict validation and a Python 3.10 fallback parser.
+- **CI**: GitHub Actions runs the suite on Python 3.10–3.13, compiles every package, checks the launcher and enforces a coverage floor.
+- **Property-based tests** with Hypothesis for the parsers that consume hostile tool output (airodump CSV, hashcat, iw phy, WPS PIN math).
+- **Dry-run rehearsal** for training and CI smoke checks.
 
 ### Hardening changes
 

@@ -7,9 +7,20 @@ from types import SimpleNamespace
 
 from rich.theme import Theme
 
+def _resolve_theme() -> str:
+    """Resolve the palette from the layered settings (env > file > dark)."""
+    try:
+        from config.settings import load_settings
+
+        theme = load_settings().theme
+    except Exception:  # A broken config file must not break the palette.
+        theme = getenv("WIFIANGEL_THEME", "dark").strip().lower()
+    return "light" if theme.strip().lower() == "light" else "dark"
+
+
 # Rich Table/Panel border_style uses Style.parse(), which does not resolve Theme
 # aliases like markup [border] does. Keep this equal to the "border" theme entry.
-LIGHT = getenv("WIFIANGEL_THEME", "dark").lower() == "light"
+LIGHT = _resolve_theme() == "light"
 BORDER_STYLE = "blue" if LIGHT else "cyan"
 _KEY = "bold blue" if LIGHT else "bold bright_cyan"
 

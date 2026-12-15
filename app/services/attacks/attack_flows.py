@@ -22,6 +22,7 @@ from rich.table import Table
 from adapters.system_tools import terminate_process
 from app.ui import BORDER_STYLE
 from app.safety import sanitize_filename
+from app.services.attacks.capture_guard import CaptureGuard, report_interruption
 from app.services.attacks.handshake_engine import (
     PMKID_SUFFIXES,
     discover_capture_files,
@@ -130,6 +131,8 @@ def run_pmkid_attack(app) -> None:
         )
         return table
 
+    guard = CaptureGuard(app)
+    guard.start()
     try:
         process = spawn_process(
             app,
@@ -143,6 +146,9 @@ def run_pmkid_attack(app) -> None:
         with Live(refresh_per_second=4) as live:
             while True:
                 live.update(create_status_table())
+                if guard.lost():
+                    report_interruption(app, guard)
+                    break
                 if process.poll() is not None:
                     app.console.print("\n[warning]hcxdumptool exited unexpectedly.[/]")
                     break
@@ -160,6 +166,7 @@ def run_pmkid_attack(app) -> None:
     except KeyboardInterrupt:
         app.console.print("\n[bold yellow]PMKID attack stopped by user.[/]")
     finally:
+        guard.stop()
         terminate_process(process)
 
         if not pmkid_found and _convert_pmkid_capture(output_pcapng, output_hash):
@@ -171,6 +178,12 @@ def run_pmkid_attack(app) -> None:
             app.console.print("\n[bold yellow]PMKID attack completed without capturing PMKID.[/]")
 
         app.logger.info(f"PMKID attack completed: {'Successful' if pmkid_found else 'Failed'}")
+        guard.record(
+            "pmkid_capture",
+            bssid,
+            "verified" if pmkid_found else "failed",
+            f"hash {output_hash}",
+        )
         app.current_menu = "attack"
 
 
@@ -619,6 +632,14 @@ def run_hybrid_attack(app) -> None:
             app.console.print("\n[error]Hybrid attack failed. No hashes captured.[/]")
 
         app.logger.info(f"Hybrid attack completed - Handshake: {handshake_found}, PMKID: {pmkid_found}")
+        recorder = getattr(app.logger, "record_result", None)
+        if callable(recorder):
+            recorder(
+                "hybrid_capture",
+                bssid,
+                "captured" if (handshake_found or pmkid_found) else "failed",
+                f"handshake={handshake_found} pmkid={pmkid_found}",
+            )
         app.current_menu = "attack"
 
 

@@ -110,8 +110,15 @@ def main(argv: list[str] | None = None) -> int | None:
         "--sort", choices=["newest", "oldest", "size"], help="sort by modification time or size"
     )
     parser.add_argument("--lang", choices=["en", "tr"], default="en", help="offline labels")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="start the interactive app without executing any command",
+    )
     args = parser.parse_args(argv)
     tr = args.lang == "tr"
+    if args.dry_run:
+        os.environ["WIFIANGEL_DRY_RUN"] = "1"
     if args.older_than is not None and args.older_than < 0:
         parser.error("Gün sayısı negatif olamaz." if tr else "Age must be non-negative.")
     if (
@@ -145,6 +152,10 @@ def main(argv: list[str] | None = None) -> int | None:
             tr=tr, base=base, query=args.filter, order=args.sort or "newest", older_than=args.older_than
         )
     if args.offline is None:
+        if args.dry_run:
+            from app.main import main as interactive
+
+            return interactive()
         parser.print_help()
         return
     if args.offline:

@@ -85,13 +85,19 @@ def hcxdumptool_capture(interface: str, output_file: PathLike, channel: Optional
     return command
 
 
+_SCAN_BANDS = frozenset({"abg", "abg6", "bg", "a"})
+
+
 def airodump_network_discovery(
     interface: str,
     output_prefix: PathLike,
     *,
     write_interval: int = 1,
+    band: str = "abg",
 ) -> List[str]:
     """Passive scan: channel hop 2.4 + 5 GHz, write CSV for parsers."""
+    if band not in _SCAN_BANDS:
+        raise ValueError(f"Unsupported scan band: {band!r}")
     return [
         "airodump-ng",
         "-w",
@@ -101,7 +107,7 @@ def airodump_network_discovery(
         "--write-interval",
         str(write_interval),
         "--band",
-        "abg",
+        band,
         "--wps",
         interface,
     ]

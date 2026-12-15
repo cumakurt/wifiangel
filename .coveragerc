@@ -1,0 +1,19 @@
+[run]
+source = app,wifi,attacks,config,reports,cleanup
+branch = True
+omit =
+    */__pycache__/*
+    app/offline.py
+
+[report]
+# The suite runs fully offline and mocks every external tool; 50% is the floor
+# that guards against a large untested module landing, not a target.
+fail_under = 50
+skip_covered = True
+show_missing = True
+precision = 0
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
+    raise NotImplementedError
+    if __name__ == "__main__":

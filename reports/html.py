@@ -8,9 +8,12 @@ from uuid import uuid4
 from html import escape
 from pathlib import Path
 
+from app.defense import defense_for_module
 from app.observations import client_count, display_count, observation_rows
 from app.privacy import log_line, write_private
+from wifi.evidence import EvidenceManifest, manifest_digest
 from wifi.playbook import recommend_assessment
+from wifi.timeline import build_timeline
 
 REPORT_CSS = """
 :root{color-scheme:light dark;--bg:#f2f6fa;--paper:#fff;--ink:#14263b;--muted:#475b70;--edge:#d8e2ec;--accent:#00685c}
@@ -118,6 +121,99 @@ def _fields(line):
     return parts if len(parts) == 3 else ("", "", line)
 
 
+def _mapping(value):
+    if isinstance(value, dict):
+        return dict(value)
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        try:
+            data = to_dict()
+        except Exception:
+            return {}
+        return dict(data) if isinstance(data, dict) else {}
+    return {}
+
+
+def _evidence_view(evidence):
+    if evidence is None:
+        return None
+    data = _mapping(evidence)
+    if not data and not isinstance(evidence, EvidenceManifest):
+        return None
+    raw_entries = data.get("entries")
+    entries = []
+    if isinstance(raw_entries, list):
+        for item in raw_entries:
+            entry = _mapping(item)
+            if entry:
+                entries.append(entry)
+    entries.sort(key=lambda item: str(item.get("relpath", "")))
+    digest = str(data.get("digest") or "")
+    if not digest and isinstance(evidence, EvidenceManifest):
+        digest = manifest_digest(evidence)
+    return {
+        "created": str(data.get("created") or ""),
+        "entries": entries,
+        "digest": digest,
+    }
+
+
+def _scope_section(scope):
+    data = _mapping(scope)
+    if not data:
+        return ""
+    summary = getattr(scope, "summary_line", None)
+    note = f"<p>{escape(summary())}</p>" if callable(summary) else ""
+    targets = data.get("targets")
+    target_text = ", ".join(str(item) for item in targets) if isinstance(targets, (list, tuple)) else ""
+    rows = (
+        ("Operator", data.get("operator") or ""),
+        ("Authorization", data.get("authorization_note") or ""),
+        ("Targets", target_text),
+        ("Interface", data.get("interface") or ""),
+        ("Started", data.get("started") or ""),
+        ("Time limit", f"{data.get('time_limit_minutes')} min" if data.get("time_limit_minutes") else "No limit"),
+        ("Mode", "Dry run" if data.get("dry_run") else "Live"),
+    )
+    return _section("Session scope", ("Field", "Value"), rows, note)
+
+
+def _evidence_section(evidence):
+    view = _evidence_view(evidence)
+    if view is None:
+        return ""
+    rows = (
+        (
+            entry.get("relpath", ""),
+            entry.get("size", ""),
+            str(entry.get("sha256", ""))[:12],
+        )
+        for entry in view["entries"]
+    )
+    digest = view["digest"] or "-"
+    note = (
+        f"<p>Manifest digest: {escape(digest)} · Verification was not run in this HTML export; "
+        "use the session browser to re-hash the files.</p>"
+    )
+    return _section("Capture evidence", ("File", "Size", "SHA-256"), rows, note)
+
+
+def _results_section(results):
+    rows = []
+    for item in results or ():
+        if isinstance(item, dict):
+            data = item
+        elif isinstance(item, (tuple, list)) and len(item) == 4:
+            data = dict(zip(("module", "target", "status", "detail"), item))
+        else:
+            data = _mapping(item)
+        if data:
+            rows.append(tuple(data.get(key, "") for key in ("module", "target", "status", "detail")))
+    if not rows:
+        return ""
+    return _section("Assessment results", ("Module", "Target", "Status", "Detail"), rows)
+
+
 def _publish_export(path: Path, content: str) -> Path:
     """Publish a complete file without replacing an earlier export, even across processes."""
     with TemporaryDirectory(dir=path.parent, prefix=".export-") as folder:
@@ -136,7 +232,16 @@ def _publish_export(path: Path, content: str) -> Path:
 
 
 def generate_security_report(
-    log_dir: Path, timestamp: str, networks=None, lab_sessions=None, *, masked=True
+    log_dir: Path,
+    timestamp: str,
+    networks=None,
+    lab_sessions=None,
+    *,
+    masked=True,
+    scope=None,
+    evidence=None,
+    rogue_findings=None,
+    results=None,
 ) -> Path:
     networks = networks or {}
     sessions = lab_sessions or []
@@ -168,19 +273,58 @@ def generate_security_report(
                     seen,
                     packets,
                     advice.menu_label,
+                    defense_for_module(advice.module_id).detection,
                 )
             )
     headers = (
         ("Network", "Observed clients", "Network packets")
         if masked
-        else ("Network", "BSSID", "AKM", "Security", "Observed clients", "Network packets", "Module")
+        else (
+            "Network",
+            "BSSID",
+            "AKM",
+            "Security",
+            "Observed clients",
+            "Network packets",
+            "Module",
+            "Defender guidance",
+        )
     )
     sections.append(_section("Network summary" if masked else "Assessment playbook", headers, rows))
     if masked:
         sections.append(
             _section("Lab sessions", ("Entry",), [(f"Session {i}",) for i in range(1, len(sessions) + 1)])
         )
+        sections.append(
+            _section(
+                "Capture evidence",
+                (),
+                (),
+                "<p>Evidence hashes are only included in a private export.</p>",
+            )
+        )
     else:
+        sections.append(_scope_section(scope))
+        sections.append(_evidence_section(evidence))
+        if rogue_findings:
+            rogue_rows = []
+            for finding in rogue_findings:
+                data = _mapping(finding)
+                if data:
+                    rogue_rows.append(
+                        tuple(
+                            data.get(key, "")
+                            for key in ("severity", "kind", "ssid", "bssid", "channel", "detail")
+                        )
+                    )
+            sections.append(
+                _section(
+                    "Rogue AP findings",
+                    ("Severity", "Kind", "SSID", "BSSID", "Channel", "Detail"),
+                    rogue_rows,
+                )
+            )
+        sections.append(_results_section(results))
         sections.append(
             _section(
                 "Lab sessions",
@@ -201,6 +345,15 @@ def generate_security_report(
                 else ""
             )
             sections.append(_section(title, ("Time", label, "Message"), map(_fields, lines), note))
+        events = build_timeline(log_dir=log_dir, sessions=sessions, manifest=evidence, limit=200)
+        timeline_rows = (
+            (event.at.isoformat(timespec="seconds"), event.source, event.kind, event.text)
+            for event in events
+        )
+        timeline_note = "" if events else "<p>No timestamped events were readable.</p>"
+        sections.append(
+            _section("Timeline", ("Time", "Source", "Kind", "Text"), timeline_rows, timeline_note)
+        )
     metrics = (
         ("Networks", len(rows)),
         ("Observed clients", display_count(None if incomplete else len(known_clients))),

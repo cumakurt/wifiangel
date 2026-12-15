@@ -7,6 +7,16 @@ from .bootstrap import (
     ensure_runtime_dirs,
     warn_optional_missing_tools,
 )
+from .settings import (
+    CONFIG_ENV,
+    CONFIG_FILENAME,
+    ConfigError,
+    Settings,
+    config_path,
+    load_settings,
+    read_config_file,
+    values_from_env,
+)
 from .defaults import (
     AUTO_HACK_SESSIONS_DIR,
     CHANNELS_2GHZ,
@@ -27,6 +37,10 @@ from .defaults import (
 
 __all__ = [
     "AUTO_HACK_SESSIONS_DIR",
+    "CONFIG_ENV",
+    "CONFIG_FILENAME",
+    "ConfigError",
+    "Settings",
     "CHANNELS_2GHZ",
     "CHANNELS_2GHZ_SCAN_ORDER",
     "CHANNELS_5GHZ",
@@ -44,6 +58,10 @@ __all__ = [
     "check_os",
     "check_required_packages",
     "check_root",
+    "config_path",
     "ensure_runtime_dirs",
+    "load_settings",
+    "read_config_file",
+    "values_from_env",
     "warn_optional_missing_tools",
 ]

@@ -10,12 +10,14 @@ from __future__ import annotations
 import shlex
 import shutil
 import subprocess
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from typing import Iterable, Mapping, Optional, Sequence, Union
 
 _PROCESS_WAIT_TIMEOUT = 2.0
+_JOURNAL_LIMIT = 200
 
 
 Command = Union[Sequence[str], str]
@@ -34,14 +36,41 @@ class CommandResult:
         return self.returncode == 0
 
 
+@dataclass(frozen=True)
+class RecordedCommand:
+    """One argv captured during a dry-run rehearsal."""
+
+    args: tuple[str, ...]
+    reason: str
+
+
 class CommandRunner:
     """Execute external commands through a single, testable boundary."""
 
     def __init__(self, dry_run: bool = False, logger=None):
-        self.dry_run = dry_run
         self.logger = logger
         self._children = set()
         self._lock = Lock()
+        self._dry_run = bool(dry_run)
+        self._journal: deque[RecordedCommand] = deque(maxlen=_JOURNAL_LIMIT)
+
+    @property
+    def dry_run(self) -> bool:
+        with self._lock:
+            return self._dry_run
+
+    def set_dry_run(self, enabled: bool) -> None:
+        with self._lock:
+            self._dry_run = bool(enabled)
+
+    def recorded(self) -> tuple[RecordedCommand, ...]:
+        """Commands captured while dry-run was active, oldest first."""
+        with self._lock:
+            return tuple(self._journal)
+
+    def clear_journal(self) -> None:
+        with self._lock:
+            self._journal.clear()
 
     def which(self, command: str) -> Optional[str]:
         return shutil.which(command)
@@ -62,6 +91,7 @@ class CommandRunner:
         self._log("debug", f"run: {args[0]}")
 
         if self.dry_run:
+            self._record(args, "run")
             return CommandResult(args=args, returncode=0, dry_run=True)
 
         run_kwargs = {
@@ -97,6 +127,7 @@ class CommandRunner:
         self._log("debug", f"check_output: {args[0]}")
 
         if self.dry_run:
+            self._record(args, "check_output")
             return ""
 
         output = subprocess.check_output(list(args), stderr=stderr, text=text, timeout=timeout)
@@ -117,6 +148,7 @@ class CommandRunner:
         self._log("debug", f"popen: {args[0]}")
 
         if self.dry_run:
+            self._record(args, "popen")
             return None
 
         kwargs = {
@@ -184,6 +216,13 @@ class CommandRunner:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+
+    def _record(self, args: tuple[str, ...], reason: str) -> None:
+        # Rehearsal logging is intentional here: the operator reviews the journal
+        # to see exactly what a real run would have executed.
+        self._log("info", f"dry-run {reason}: {self.format(args)}")
+        with self._lock:
+            self._journal.append(RecordedCommand(args=args, reason=reason))
 
     def _normalize(self, command: Command) -> tuple[str, ...]:
         if isinstance(command, str):

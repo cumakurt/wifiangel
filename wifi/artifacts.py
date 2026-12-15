@@ -30,11 +30,17 @@ class CaptureArtifact:
         return asdict(self)
 
 
+def evidence_path_for(root: Path) -> Path:
+    """Return the evidence manifest path for a capture directory."""
+    return Path(root) / "capture_manifest.evidence.json"
+
+
 def index_capture_artifacts(
     root: Path,
     *,
     index_path: Path | None = None,
     analyzer: Callable[[Path], CaptureQualityReport] | None = None,
+    evidence_path: Path | None = None,
 ) -> list[CaptureArtifact]:
     """Build a deduplicated artifact index under root."""
     analyzer = analyzer or (lambda path: analyze_capture_quality(path))
@@ -76,6 +82,10 @@ def index_capture_artifacts(
             json.dumps([artifact.to_dict() for artifact in artifacts], indent=2, sort_keys=True),
             encoding="utf-8",
         )
+    if evidence_path is not None:
+        from wifi.evidence import build_manifest, write_manifest
+
+        write_manifest(evidence_path, build_manifest(root))
     return artifacts
 
 

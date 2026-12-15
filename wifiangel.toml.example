@@ -1,0 +1,35 @@
+# WiFiAngel settings, lowest precedence to highest:
+#   config/defaults.py  ->  this file  ->  WIFIANGEL_* env vars  ->  CLI/app
+#
+# Copy to wifiangel.toml (or point WIFIANGEL_CONFIG at a path) to use it.
+# Unknown keys and out-of-range values fail loudly at startup; nothing falls
+# back silently.
+#
+# Section names are organizational only: [wifiangel.paths] wordlist is the same
+# setting as a top-level wordlist.
+
+[wifiangel]
+# Scan band passed to airodump-ng. "abg6" needs a build with 6 GHz support.
+scan_band = "abg"
+# "dark" or "light"; the HTML report follows the browser instead.
+theme = "dark"
+# Rehearsal mode: record every command instead of running it. The TUI also
+# toggles this at runtime (main menu, option 8).
+dry_run = false
+
+# Timeouts and intervals, in seconds.
+command_timeout_seconds = 15.0
+scan_interval_seconds = 1.05
+watchdog_interval_seconds = 5.0
+
+# Capture windows, in seconds.
+capture_timeout_seconds = 600
+auto_hack_capture_seconds = 180
+
+[wifiangel.paths]
+wordlist = "wordlists/1mil-AD-passwords.txt"
+rockyou_wordlist = "/usr/share/wordlists/rockyou.txt"
+logs_root = "logs"
+tmp_dir = "tmp"
+handshake_dir = "handshake"
+auto_hack_dir = "auto_hack_sessions"

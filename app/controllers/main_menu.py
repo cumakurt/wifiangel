@@ -8,6 +8,7 @@ import threading
 from rich.markup import escape
 from rich.prompt import Prompt
 
+from app.i18n import current_language, language_label, t
 from app.privacy import log_line
 from app.services.system.lifecycle_service import stop_scan
 from app.ui import render_menu_panel
@@ -21,41 +22,86 @@ def _adapter_mode_display(app) -> str:
     return "Unknown"
 
 
-def render_main(console, interface, mode, scanning=False):
+def render_main(console, interface, mode, scanning=False, *, dry_run=False, scan_band="abg", language=None):
     intro = [
-        f"[meta]Adapter[/]  [info]{escape(log_line(interface or 'Unknown'))}[/]",
-        f"[meta]Interface mode[/]  [info]{escape(log_line(mode))}[/]",
+        f"[meta]{t('Adapter', language=language)}[/]  [info]{escape(log_line(interface or 'Unknown'))}[/]",
+        f"[meta]{t('Interface mode', language=language)}[/]  [info]{escape(log_line(mode))}[/]",
     ]
+    if dry_run:
+        intro.append(
+            f"[warning]{t('DRY RUN', language=language)}[/] "
+            f"[meta]{t('nothing executes; commands are recorded', language=language)}[/]"
+        )
     if scanning:
         intro.append(
-            "[success]LIVE[/] [meta]Network scan running (press Ctrl+C here to stop the scan)[/]"
+            f"[success]{t('LIVE', language=language)}[/] "
+            f"[meta]{t('Network scan running (press Ctrl+C here to stop the scan)', language=language)}[/]"
         )
 
     render_menu_panel(
         console,
-        heading="Main menu",
+        heading=t("Main menu", language=language),
         intro_lines=intro,
         items=[
-            ("1", "Start monitor mode"),
-            ("2", "Start network scan (Ctrl+C stops)"),
-            ("3", "Select target network"),
-            ("4", "Attack techniques"),
-            ("5", "Tools"),
-            ("6", "Automated assessment workflow"),
-            ("7", "Switch to managed mode"),
-            ("0", "Exit"),
+            ("1", t("Start monitor mode", language=language)),
+            ("2", t("Start network scan (Ctrl+C stops)", language=language)),
+            ("3", t("Select target network", language=language)),
+            ("4", t("Attack techniques", language=language)),
+            ("5", t("Tools", language=language)),
+            ("6", t("Automated assessment workflow", language=language)),
+            ("7", t("Switch to managed mode", language=language)),
+            ("8", t("Toggle dry-run rehearsal", language=language)),
+            ("9", t("Scan band: {band} (abg / abg6)", language=language, band=scan_band)),
+            ("l", t("Language: {name}", language=language, name=language_label(language))),
+            ("0", t("Exit", language=language)),
         ],
+        foot_hint=t("Enter the option number", language=language),
     )
+
+
+def _journal_size(runner) -> int:
+    recorded = getattr(runner, "recorded", None)
+    if not callable(recorded):
+        return 0
+    try:
+        return len(recorded())
+    except TypeError:
+        return 0
+
+
+def _set_dry_run(app, enabled: bool) -> None:
+    app.dry_run = enabled
+    setter = getattr(app.command_runner, "set_dry_run", None)
+    if callable(setter):
+        setter(enabled)
 
 
 def run_main_menu(app) -> None:
     while True:
         app.current_menu = "main"
         try:
-            render_main(app.console, app.interface_name, _adapter_mode_display(app), app.scanning)
-            choice = Prompt.ask("[heading]Option[/]", console=app.console).strip()
-            if choice not in set("01234567"):
-                app.console.print("[warning]Choose an option from 0 to 7.[/]")
+            language = current_language(app)
+            render_main(
+                app.console,
+                app.interface_name,
+                _adapter_mode_display(app),
+                app.scanning,
+                dry_run=getattr(app, "dry_run", False),
+                scan_band=getattr(app, "scan_band", "abg"),
+                language=language,
+            )
+            choice = Prompt.ask(
+                f"[heading]{t('Option', language=language)}[/]", console=app.console
+            ).strip()
+            if choice not in set("0123456789l"):
+                app.console.print("[warning]Choose an option from 0 to 9.[/]")
+                continue
+            if choice == "l":
+                language = "en" if language == "tr" else "tr"
+                app.language = language
+                app.console.print(
+                    f"[info]{t('Language', language=language)}:[/] [cyan]{language_label(language)}[/]"
+                )
                 continue
             if choice in {"1", "4", "6", "7"} and not stop_scan(app):
                 continue
@@ -111,6 +157,29 @@ def run_main_menu(app) -> None:
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                     app.console.print("[error]Could not confirm managed mode. See the session log.[/]")
                     app.logger.error("Main menu: set_managed_mode failed: %s", exc)
+            elif choice == "8":
+                enabled = not getattr(app, "dry_run", False)
+                _set_dry_run(app, enabled)
+                if enabled:
+                    app.console.print(
+                        "[warning]DRY RUN enabled.[/] Nothing will execute; "
+                        "every command is recorded for review."
+                    )
+                else:
+                    count = _journal_size(app.command_runner)
+                    app.console.print(
+                        f"[success]Dry-run disabled.[/] Real execution restored; "
+                        f"{count} command(s) were recorded."
+                    )
+            elif choice == "9":
+                current = getattr(app, "scan_band", "abg")
+                app.scan_band = "abg" if current == "abg6" else "abg6"
+                app.console.print(f"[info]Scan band:[/] [cyan]{app.scan_band}[/]")
+                if app.scan_band == "abg6":
+                    app.console.print(
+                        "[meta]abg6 requires an airodump-ng build with 6 GHz support; "
+                        "otherwise the scan reports nothing extra.[/]"
+                    )
             elif choice == "0":
                 app.logger.info("Program shutting down...")
                 app.cleanup_and_exit()

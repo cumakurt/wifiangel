@@ -19,6 +19,7 @@ from rich.table import Table
 
 from adapters.system_tools import terminate_process
 from app.safety import sanitize_filename
+from app.services.attacks.capture_guard import CaptureGuard, report_interruption
 from app.services.runtime_helpers import ensure_networks_lock, require_selected_network
 from app.ui import BORDER_STYLE, render_playbook_panel
 from attacks.commands import aireplay_deauth, airodump_capture, hcxdumptool_capture, hcxpcapngtool_convert
@@ -203,6 +204,7 @@ def run_handshake_capture_engine(app) -> None:
     last_deauth = 0.0
     best_report: Optional[CaptureQualityReport] = None
     started = time.time()
+    guard = None
 
     try:
         app.console.print(f"[info]Capture session:[/] [cyan]{session.session_id}[/]")
@@ -226,11 +228,19 @@ def run_handshake_capture_engine(app) -> None:
         else:
             session.notes.append("hcxdumptool not found; PMKID source skipped")
 
+        guard = CaptureGuard(app)
+        guard.start()
         with Live(_render_capture_status(session, best_report), console=app.console, refresh_per_second=4) as live:
             while True:
                 now = time.time()
                 elapsed = now - started
                 session.duration_seconds = round(elapsed, 2)
+
+                if guard.lost():
+                    session.status = "failed"
+                    session.notes.append(f"Adapter changed during capture: {guard.failure_reason()}")
+                    report_interruption(app, guard)
+                    break
 
                 if dump_proc.poll() is not None:
                     session.notes.append(f"airodump-ng exited with code {dump_proc.returncode}")
@@ -275,13 +285,19 @@ def run_handshake_capture_engine(app) -> None:
         app.logger.error(f"Advanced handshake capture error: {exc}")
         app.console.print(f"\n[bold red]Error in handshake capture: {exc}[/]")
     finally:
+        if guard is not None:
+            guard.stop()
         stop_process(dump_proc)
         # The radio is free now; run the PMKID phase sequentially so the two
         # capture tools never compete for the same interface. User aborts and
-        # hard errors keep their existing fast exit path.
+        # hard errors keep their existing fast exit path, and a radio that
+        # already left monitor mode must not be driven further.
         pmkid_statuses = {"capturing", "timeout", "incomplete", "failed"}
-        needs_pmkid_phase = session.status in pmkid_statuses and not (
-            best_report and best_report.verdict == "crackable"
+        adapter_ok = guard is None or not guard.lost()
+        needs_pmkid_phase = (
+            adapter_ok and session.status in pmkid_statuses and not (
+                best_report and best_report.verdict == "crackable"
+            )
         )
         if needs_pmkid_phase:
             run_pmkid_phase(app, session, target, policy)
@@ -323,6 +339,13 @@ def run_handshake_capture_engine(app) -> None:
             session.best_score,
             session.best_verdict,
         )
+        if guard is not None:
+            guard.record(
+                "handshake_capture",
+                target.bssid,
+                session.status,
+                f"score {session.best_score}, {session.best_verdict}",
+            )
         app.current_menu = "attack"
 
 

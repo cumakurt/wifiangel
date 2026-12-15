@@ -9,6 +9,7 @@ from rich.prompt import Prompt
 from rich.table import Table
 from rich.text import Text
 
+from app.i18n import current_language, t
 from app.services.system.adapter_roles import resolve_ap_interface
 from app.services.system.lifecycle_service import stop_scan
 from app.ui import BORDER_STYLE, render_menu_panel
@@ -42,6 +43,7 @@ GROUPS = (
             ("18", "Network hopper", "network_hopper"),
             ("20", "Probe SSIDs", "probe_ssid_table"),
             ("22", "Rogue AP detector", "rogue_ap_detector"),
+            ("23", "Import external scan", "import_external_evidence"),
         ),
     ),
     (
@@ -55,7 +57,7 @@ GROUPS = (
 ACTIONS = {key: method for _, group in GROUPS for key, _, method in group}
 
 
-def render_tools(console):
+def render_tools(console, *, language=None):
     grid = Table.grid(expand=True, padding=(0, 1))
     wide = console.width >= 56
     grid.add_column(ratio=1)
@@ -63,10 +65,10 @@ def render_tools(console):
         grid.add_column(ratio=1)
 
     def block(title, items):
-        text = Text(title, style="heading")
+        text = Text(t(title, language=language), style="heading")
         for key, label, _ in items:
             text.append(f"\n{key:>2}  ", style="menu.key")
-            text.append(label, style="default")
+            text.append(t(label, language=language), style="default")
         return text
 
     blocks = [block(*group) for group in GROUPS]
@@ -77,13 +79,17 @@ def render_tools(console):
     else:
         for _, items in GROUPS:
             for number, label, _ in items:
-                grid.add_row(Text.assemble((f"{number:>2}  ", "menu.key"), label))
+                grid.add_row(
+                    Text.assemble(
+                        (f"{number:>2}  ", "menu.key"), t(label, language=language)
+                    )
+                )
     console.print(
         Panel(
             grid,
-            title="[title]WiFiAngel[/] · Tools",
+            title=f"[title]WiFiAngel[/] · {t('Tools', language=language)}",
             title_align="left",
-            subtitle="0  Main menu",
+            subtitle=f"0  {t('Main menu', language=language)}",
             subtitle_align="right",
             padding=(0, 1),
             border_style=BORDER_STYLE,
@@ -94,8 +100,11 @@ def render_tools(console):
 
 def run_tools_menu(app) -> None:
     while True:
-        render_tools(app.console)
-        choice = Prompt.ask("[heading]Option[/]", console=app.console).strip()
+        language = current_language(app)
+        render_tools(app.console, language=language)
+        choice = Prompt.ask(
+            f"[heading]{t('Option', language=language)}[/]", console=app.console
+        ).strip()
         if choice == "0":
             app.current_menu = "main"
             return

@@ -15,6 +15,7 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from adapters.system_tools import terminate_process
+from app.services.attacks.capture_guard import CaptureGuard, report_interruption
 from app.safety import sanitize_filename
 from app.services.attacks.handshake_engine import (
     pmkid_file_contains_bssid,
@@ -187,6 +188,8 @@ def run_sae_attack(app) -> None:
     matched = False
     start = time.monotonic()
     last_convert = 0.0
+    guard = CaptureGuard(app)
+    guard.start()
     try:
         process = spawn_process(
             app,
@@ -201,6 +204,9 @@ def run_sae_attack(app) -> None:
             while time.monotonic() - start < SAE_CAPTURE_SECONDS:
                 elapsed = time.monotonic() - start
                 live.update(_capture_status_table(int(elapsed), found=matched))
+                if guard.lost():
+                    report_interruption(app, guard)
+                    break
                 if process.poll() is not None:
                     app.console.print("\n[warning]hcxdumptool exited before the capture window ended.[/]")
                     break
@@ -211,6 +217,7 @@ def run_sae_attack(app) -> None:
     except KeyboardInterrupt:
         app.console.print("\n[bold yellow]SAE capture stopped by user.[/]")
     finally:
+        guard.stop()
         terminate_process(process)
 
     if not matched:
@@ -227,6 +234,12 @@ def run_sae_attack(app) -> None:
         matched=matched,
     )
     app.logger.info("SAE capture completed: %s", "target hash verified" if matched else "no target hash")
+    guard.record(
+        "sae_capture",
+        bssid,
+        "verified" if matched else "no-target-hash",
+        f"capture {pcapng_file}",
+    )
     app.current_menu = "attack"
 
 

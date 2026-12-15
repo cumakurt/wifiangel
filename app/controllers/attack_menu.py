@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from rich.prompt import Prompt
 
+from app.i18n import current_language, t
 from app.services.runtime_helpers import selected_network_record
 from app.ui import render_menu_panel, target_banner
 from app.services.tools.technical_service import run_hashcat_job_manager
@@ -38,16 +39,17 @@ def _sae_menu(app) -> None:
     from app.services.attacks.sae_flow import run_sae_attack, run_sae_downgrade_lab
 
     while True:
+        language = current_language(app)
         render_menu_panel(
             app.console,
-            heading="WPA3/SAE lab",
+            heading=t("WPA3/SAE lab", language=language),
             items=[
-                ("1", "Passive SAE/PMKID capture"),
-                ("2", "Transition downgrade lab (local AP)"),
-                ("0", "Back"),
+                ("1", t("Passive SAE/PMKID capture", language=language)),
+                ("2", t("Transition downgrade lab (local AP)", language=language)),
+                ("0", t("Back", language=language)),
             ],
         )
-        choice = Prompt.ask("[heading]Option[/]")
+        choice = Prompt.ask(f"[heading]{t('Option', language=language)}[/]")
         if choice == "0":
             return
         if choice == "1":
@@ -62,6 +64,7 @@ def _sae_menu(app) -> None:
 
 def run_attack_menu(app) -> None:
     while True:
+        language = current_language(app)
         record = selected_network_record(app)
         playbook = None
         if record:
@@ -73,26 +76,26 @@ def run_attack_menu(app) -> None:
 
         render_menu_panel(
             app.console,
-            heading="Attack techniques",
+            heading=t("Attack techniques", language=language),
             items=[
-                ("1", "WPA / WPA2 / WPA3 handshake capture"),
-                ("2", "Deauthentication attack"),
-                ("3", "PMKID capture"),
-                ("4", "Dictionary attack"),
-                ("5", "Hybrid (handshake + PMKID)"),
-                ("6", "WPS attack"),
-                ("7", "Evil twin lab"),
-                ("8", "Man-in-the-middle toolkit"),
-                ("9", "Hashcat job manager"),
-                ("10", "EAP lab AP (hostapd)"),
-                ("11", "WEP PTW / ARP replay"),
-                ("12", "EAP/MSCHAPv2 lab capture + crack"),
-                ("13", "WPA3/SAE capture + downgrade lab"),
-                ("0", "Back to main menu"),
+                ("1", t("WPA / WPA2 / WPA3 handshake capture", language=language)),
+                ("2", t("Deauthentication attack", language=language)),
+                ("3", t("PMKID capture", language=language)),
+                ("4", t("Dictionary attack", language=language)),
+                ("5", t("Hybrid (handshake + PMKID)", language=language)),
+                ("6", t("WPS attack", language=language)),
+                ("7", t("Evil twin lab", language=language)),
+                ("8", t("Man-in-the-middle toolkit", language=language)),
+                ("9", t("Hashcat job manager", language=language)),
+                ("10", t("EAP lab AP (hostapd)", language=language)),
+                ("11", t("WEP PTW / ARP replay", language=language)),
+                ("12", t("EAP/MSCHAPv2 lab capture + crack", language=language)),
+                ("13", t("WPA3/SAE capture + downgrade lab", language=language)),
+                ("0", t("Back to main menu", language=language)),
             ],
         )
 
-        choice = Prompt.ask("[heading]Option[/]")
+        choice = Prompt.ask(f"[heading]{t('Option', language=language)}[/]")
         actions = {
             "1": app.capture_handshake,
             "2": app.show_deauth_menu,
@@ -119,17 +122,18 @@ def run_attack_menu(app) -> None:
 
 def run_deauth_menu(app) -> None:
     while True:
+        language = current_language(app)
         render_menu_panel(
             app.console,
-            heading="Deauthentication",
+            heading=t("Deauthentication", language=language),
             items=[
-                ("1", "Broadcast: all associated clients"),
-                ("2", "Single client MAC"),
-                ("0", "Back"),
+                ("1", t("Broadcast: all associated clients", language=language)),
+                ("2", t("Single client MAC", language=language)),
+                ("0", t("Back", language=language)),
             ],
         )
 
-        choice = Prompt.ask("[heading]Option[/]")
+        choice = Prompt.ask(f"[heading]{t('Option', language=language)}[/]")
         actions = {"1": app.deauth_all_clients, "2": app.deauth_single_client}
         if choice == "0":
             break

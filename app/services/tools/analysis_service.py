@@ -20,7 +20,11 @@ from app.services.runtime_helpers import (
 )
 from app.ui import BORDER_STYLE
 from app.ui.components import literal
+from config import HANDSHAKE_DIR
 from wifi.probes import probe_stats_from_app
+
+# Report evidence is capped so a large capture tree cannot stall the menu.
+EVIDENCE_FILE_LIMIT = 500
 
 
 def _page(console, title, columns, records, *, render_row=None):
@@ -252,6 +256,36 @@ def run_probe_ssid_table(app) -> None:
         )
 
 
+def _refresh_evidence_manifest(app) -> None:
+    """Hash the session's capture material so the report can cite it.
+
+    Hashing is bounded (``EVIDENCE_FILE_LIMIT`` files) so a large handshake
+    directory cannot stall the menu; when the limit is hit the operator is told
+    instead of silently getting a partial manifest.
+    """
+    from wifi.artifacts import evidence_path_for
+    from wifi.evidence import build_manifest, write_manifest
+
+    root = HANDSHAKE_DIR
+    if not root.is_dir():
+        return
+    try:
+        manifest = build_manifest(root, session_id=app.logger.timestamp)
+        if len(manifest.entries) > EVIDENCE_FILE_LIMIT:
+            manifest = type(manifest)(
+                created=manifest.created,
+                session_id=manifest.session_id,
+                root=manifest.root,
+                entries=manifest.entries[:EVIDENCE_FILE_LIMIT],
+            )
+            app.console.print(
+                f"[warning]Evidence manifest covers the first {EVIDENCE_FILE_LIMIT} files only.[/]"
+            )
+        write_manifest(evidence_path_for(app.logger.log_dir), manifest)
+    except (OSError, ValueError) as exc:
+        app.logger.warning("Evidence manifest could not be written: %s", exc)
+
+
 def run_generate_session_report(app) -> None:
     """Write the current session HTML report from collected logs."""
     networks = dict(snapshot_networks(app))
@@ -267,6 +301,10 @@ def run_generate_session_report(app) -> None:
     )
     if choice == "cancel":
         return
+    # Keep the session's rogue AP findings and capture evidence visible.
+    app.logger.rogue_findings = tuple(getattr(app, "rogue_findings", ()) or ())
+    if choice == "private":
+        _refresh_evidence_manifest(app)
     path = app.logger.generate_report(
         networks=networks, lab_sessions=attachments or None, masked=choice == "masked"
     )

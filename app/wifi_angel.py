@@ -104,6 +104,7 @@ from app.services.tools.analysis_service import (
     run_signal_analyzer as svc_run_signal_analyzer,
 )
 from app.services.tools.hidden_ssid_service import run_hidden_ssid_discovery as svc_run_hidden_ssid_discovery
+from app.services.tools.import_service import run_import_external_evidence as svc_run_import_external_evidence
 from app.services.tools.rogue_ap_service import run_rogue_ap_detector as svc_run_rogue_ap_detector
 from app.services.tools.speed_test_service import run_speed_test as svc_run_speed_test
 from app.services.tools.session_browser import run_session_browser as svc_run_session_browser
@@ -341,6 +342,10 @@ class WiFiAngel(RuntimeState):
     def rogue_ap_detector(self):
         """Detects duplicate/open/randomized APs and live deauth floods"""
         return svc_run_rogue_ap_detector(self)
+
+    def import_external_evidence(self):
+        """Imports Kismet/Wigle/airodump scan files into the session network list"""
+        return svc_run_import_external_evidence(self)
 
     def bluetooth_iot_scanner(self):
         svc_run_bluetooth_iot_scanner(self)

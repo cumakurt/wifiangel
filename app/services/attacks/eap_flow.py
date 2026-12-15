@@ -191,9 +191,18 @@ def run_eap_mschapv2_attack(app) -> None:
             "[warning]No passphrase recovered. Keep the evidence file and retry with a "
             "larger wordlist; MSCHAPv2 is only as strong as the client passphrase.[/]"
         )
+    recovered_count = sum(1 for _, secret, _ in recovered if secret)
     app.logger.info(
         "EAP lab run finished: %s of %s exchange(s) recovered",
-        sum(1 for _, secret, _ in recovered if secret),
+        recovered_count,
         len(recovered),
     )
+    recorder = getattr(app.logger, "record_result", None)
+    if callable(recorder):
+        recorder(
+            "eap_mschapv2",
+            str(capture),
+            "recovered" if recovered_count else "failed",
+            f"{recovered_count}/{len(recovered)} exchange(s), evidence {evidence.name}",
+        )
     app.current_menu = "attack"

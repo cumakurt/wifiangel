@@ -35,6 +35,8 @@ def run_rogue_ap_detector(app) -> tuple[RogueApFinding, ...]:
         app.console.print("[meta]Interface is not in monitor mode; using scan snapshot only.[/]")
 
     ordered = sort_findings(findings)
+    # Kept on the session so the HTML/JSON export can include them later.
+    app.rogue_findings = ordered
     _render_findings(app, ordered)
     return ordered
 

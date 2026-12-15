@@ -1,0 +1,5 @@
+# Offline tooling for development and CI. Runtime deps stay in requirements.txt.
+pytest>=8,<10
+pytest-cov>=5,<8
+hypothesis>=6,<7
+rich>=13.7,<16

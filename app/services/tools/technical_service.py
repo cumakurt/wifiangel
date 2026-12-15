@@ -17,6 +17,7 @@ from rich.table import Table
 
 from adapters.system_tools import terminate_process
 from adapters.system_tools.capabilities import collect_interface_capabilities
+from app.i18n import current_language, t
 from app.ui import BORDER_STYLE, render_menu_panel
 from attacks.hashcat_jobs import CorruptJobStoreError, HashcatJobStore
 from attacks.parsers import parse_hashcat_show_passwords
@@ -41,30 +42,31 @@ from wifi.wps_pin import parse_reaver_lockout, parse_reaver_progress, wps_pins_f
 def run_technical_intelligence_menu(app) -> None:
     """Run the technical intelligence submenu."""
     while True:
+        language = current_language(app)
         render_menu_panel(
             app.console,
-            heading="Technical intelligence",
+            heading=t("Technical intelligence", language=language),
             items=[
-                ("1", "Capture quality and replay verifier"),
-                ("2", "802.11 frame intelligence"),
-                ("3", "Handshake artifact index"),
-                ("4", "Hashcat job manager"),
-                ("5", "PMF / WPA3 compatibility detector"),
-                ("6", "Target client profiler"),
-                ("7", "Interface capability profiler"),
-                ("8", "Live packet-rate telemetry"),
-                ("9", "Adaptive channel plan"),
-                ("10", "RF environment profiler"),
-                ("11", "Handshake Validator Pro"),
-                ("12", "Wordlist intelligence"),
-                ("13", "Capture health checker"),
-                ("14", "WPS risk analyzer"),
-                ("15", "Channel Hopper Optimizer"),
-                ("16", "WPS PIN and lockout checker"),
-                ("0", "Back"),
+                ("1", t("Capture quality and replay verifier", language=language)),
+                ("2", t("802.11 frame intelligence", language=language)),
+                ("3", t("Handshake artifact index", language=language)),
+                ("4", t("Hashcat job manager", language=language)),
+                ("5", t("PMF / WPA3 compatibility detector", language=language)),
+                ("6", t("Target client profiler", language=language)),
+                ("7", t("Interface capability profiler", language=language)),
+                ("8", t("Live packet-rate telemetry", language=language)),
+                ("9", t("Adaptive channel plan", language=language)),
+                ("10", t("RF environment profiler", language=language)),
+                ("11", t("Handshake Validator Pro", language=language)),
+                ("12", t("Wordlist intelligence", language=language)),
+                ("13", t("Capture health checker", language=language)),
+                ("14", t("WPS risk analyzer", language=language)),
+                ("15", t("Channel Hopper Optimizer", language=language)),
+                ("16", t("WPS PIN and lockout checker", language=language)),
+                ("0", t("Back", language=language)),
             ],
         )
-        choice = Prompt.ask("[heading]Option[/]")
+        choice = Prompt.ask(f"[heading]{t('Option', language=language)}[/]")
         actions = {
             "1": run_capture_quality_tool,
             "2": run_frame_intelligence_tool,
