@@ -78,7 +78,11 @@ def render_tools(console, *, language=None):
         grid.add_row("", "")
         grid.add_row(*blocks[2:])
     else:
-        for _, items in GROUPS:
+        # Narrow terminals keep the grouping headings, but the first one is
+        # implied by the panel opening so the list still fits a 24-row screen.
+        for index, (title, items) in enumerate(GROUPS):
+            if index:
+                grid.add_row(Text(t(title, language=language), style="heading"))
             for number, label, _ in items:
                 grid.add_row(
                     Text.assemble(
@@ -121,7 +125,13 @@ def run_tools_menu(app) -> None:
             continue
         try:
             getattr(app, ACTIONS[choice])()
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            AttributeError,
+            subprocess.SubprocessError,
+        ) as exc:
             app.logger.error("Tool %s failed: %s", choice, exc)
             app.console.print("[error]Tool unavailable. See the session log for details.[/]")
 
@@ -147,7 +157,7 @@ def run_wifi_adapter_settings(app) -> None:
             ],
         )
 
-        choice = Prompt.ask("[heading]Option[/]")
+        choice = Prompt.ask("[heading]Option[/]", console=app.console)
         actions = {
             "1": app.change_adapter_mode,
             "2": app.change_channel,

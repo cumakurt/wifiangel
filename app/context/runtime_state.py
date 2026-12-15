@@ -35,6 +35,8 @@ class RuntimeState:
     scanning: bool = False
     dry_run: bool = False
     scan_band: str = "abg"
+    scan_interval_seconds: float = 1.05
+    watchdog_interval_seconds: float = 5.0
     current_menu: str = "main"
     _suppress_live_updates: bool = False
     _current_scan_channel: int = 0

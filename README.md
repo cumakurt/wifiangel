@@ -190,6 +190,8 @@ These behaviors are covered by regression tests and hold even when a tool misbeh
 | UI responsiveness | Long tool output is drained on a bounded reader thread, every probe has a timeout, and long-lived children are registered for session cleanup. |
 | Input bounds | Portal bodies, stored hits and concurrent connections, MITM host ranges, and log reads are all bounded. |
 | Untrusted names | SSIDs, ciphers and vendor strings from the air are rendered as literal text, so a beacon named `[/]` cannot raise a markup error or abort a module. |
+| Symlink containment | Session discovery and artifact indexing skip symlinks, so a link inside `handshake/` cannot point exports or hashes at a directory outside the capture tree. |
+| Bounded reads | Logs, captures, manifests, hash files and imported scans all have an explicit size or line limit. |
 | Target verification | A handshake count only verifies the target when it appears on that BSSID's row of the `aircrack-ng` table; a count for another AP is not evidence. |
 | WEP result | A WEP key is only reported when it validates as 5/13 ASCII or 10/26 hex; the capture is kept otherwise. |
 | SAE result | The passive SAE/PMKID capture only reports success when the converted hash contains the target AP. |
@@ -236,17 +238,21 @@ Behavior can be tuned without editing code. Precedence, lowest to highest:
 cp wifiangel.toml.example wifiangel.toml   # optional; also WIFIANGEL_CONFIG=/path
 ~~~
 
-Only a small, documented set is configurable (scan band, theme, dry-run, timeouts, capture windows, and the data/wordlist paths). Unknown keys and out-of-range values are a hard error, so a typo never changes behavior silently. `wifiangel.toml` is gitignored; the example file documents every key. Python 3.10 has no `tomllib`, so the loader falls back to a strict parser for the documented subset (section headers, strings, integers, floats, booleans, comments).
+Only a small set is configurable, and every key has a real consumer: scan band, theme, dry-run, the three intervals/timeouts and the log root. Artifact paths (`handshake/`, `auto_hack_sessions/`, `tmp/`) and capture windows stay in `config/defaults.py`, because exposing them without wiring every reader would let the file silently disagree with the run. Unknown keys — including those removed for that reason — are a hard error, so a typo never changes behavior silently. `wifiangel.toml` is gitignored; the example file documents every key. Python 3.10 has no `tomllib`, so the loader falls back to a strict parser for the documented subset (section headers, strings, integers, floats, booleans, arrays, comments).
 
 ```toml
 [wifiangel]
 scan_band = "abg6"
 dry_run = false
 command_timeout_seconds = 15.0
+scan_interval_seconds = 1.05
+watchdog_interval_seconds = 5.0
 
 [wifiangel.paths]
-wordlist = "wordlists/1mil-AD-passwords.txt"
+logs_root = "logs"
 ```
+
+The `[[commands]]` operator commands live in the same file (see Tools → 24 → 8).
 
 ### System tools
 

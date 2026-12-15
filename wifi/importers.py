@@ -388,7 +388,15 @@ def _parse_timestamp(value: object) -> Optional[datetime]:
     try:
         return datetime.fromisoformat(text)
     except ValueError:
-        return None
+        pass
+    # RFC3339 UTC ("...T10:00:00Z") is common in Kismet/Wigle exports and is not
+    # accepted by fromisoformat before Python 3.11.
+    if text.endswith(("Z", "z")):
+        try:
+            return datetime.fromisoformat(text[:-1] + "+00:00")
+        except ValueError:
+            return None
+    return None
 
 
 def _kismet_security(raw: str) -> str:

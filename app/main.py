@@ -65,24 +65,30 @@ def _apply_settings(console) -> "Settings | None":
     return settings
 
 
-def main() -> None:
+def main() -> int:
     console = Console(theme=TUI_THEME, highlight=False)
     settings = _apply_settings(console)
     if settings is None:
-        return
+        # A broken configuration must be distinguishable from success in CI.
+        return 2
     check_root(console)
     check_os(console)
     check_required_packages(console)
     warn_optional_missing_tools(console)
     if not confirm_legal_use(console):
-        return
+        return 1
 
     os.umask(0o077)
     ensure_runtime_dirs()
     from .wifi_angel import WiFiAngel
 
-    wifi_angel = WiFiAngel()
+    wifi_angel = WiFiAngel(
+        logs_root=settings.logs_root,
+        command_timeout=settings.command_timeout_seconds,
+    )
     wifi_angel.scan_band = settings.scan_band
+    wifi_angel.scan_interval_seconds = settings.scan_interval_seconds
+    wifi_angel.watchdog_interval_seconds = settings.watchdog_interval_seconds
     if settings.dry_run:
         wifi_angel.dry_run = True
         wifi_angel.command_runner.set_dry_run(True)

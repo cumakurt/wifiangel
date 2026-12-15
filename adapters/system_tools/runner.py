@@ -47,8 +47,11 @@ class RecordedCommand:
 class CommandRunner:
     """Execute external commands through a single, testable boundary."""
 
-    def __init__(self, dry_run: bool = False, logger=None):
+    def __init__(self, dry_run: bool = False, logger=None, default_timeout: float | None = None):
         self.logger = logger
+        # Applied to one-shot calls that do not pass their own timeout, so a
+        # stalled tool cannot hang a menu forever.
+        self.default_timeout = default_timeout
         self._children = set()
         self._lock = Lock()
         self._dry_run = bool(dry_run)
@@ -99,7 +102,7 @@ class CommandRunner:
             "text": text,
             "stdout": stdout,
             "stderr": stderr,
-            "timeout": timeout,
+            "timeout": timeout if timeout is not None else self.default_timeout,
             "check": check,
         }
         if input is None:
@@ -130,7 +133,10 @@ class CommandRunner:
             self._record(args, "check_output")
             return ""
 
-        output = subprocess.check_output(list(args), stderr=stderr, text=text, timeout=timeout)
+        effective_timeout = timeout if timeout is not None else self.default_timeout
+        output = subprocess.check_output(
+            list(args), stderr=stderr, text=text, timeout=effective_timeout
+        )
         return output
 
     def popen(

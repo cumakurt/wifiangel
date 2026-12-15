@@ -38,11 +38,18 @@ def build_adaptive_channel_plan(
     asks for 6 GHz and the record's channel is above the 5 GHz range).
     """
     channels: Iterable[int] = CHANNELS_2GHZ_SCAN_ORDER + (CHANNELS_5GHZ if include_5ghz else ())
-    stats: dict[int, dict[str, Any]] = {
-        int(channel): {"score": 0.05, "networks": 0, "clients": 0, "wps": 0, "strong": 0}
+    # Keyed by (band, channel): channel 1 exists in both 2.4 GHz and 6 GHz, and
+    # merging them would produce a plan entry that no single hop can satisfy.
+    stats: dict[tuple[str, int], dict[str, Any]] = {
+        (band_for_channel(channel), int(channel)): {
+            "score": 0.05,
+            "networks": 0,
+            "clients": 0,
+            "wps": 0,
+            "strong": 0,
+        }
         for channel in channels
     }
-    observed_bands: dict[int, str] = {}
 
     for network in networks.values():
         try:
@@ -52,33 +59,38 @@ def build_adaptive_channel_plan(
         if channel <= 0:
             continue
         network_band = band_for_channel(channel, network.get("band"))
-        if network_band == BAND_6GHZ:
-            if not include_6ghz:
-                continue
-            observed_bands[channel] = BAND_6GHZ
-        stats.setdefault(channel, {"score": 0.05, "networks": 0, "clients": 0, "wps": 0, "strong": 0})
+        if network_band == BAND_6GHZ and not include_6ghz:
+            continue
+        key = (network_band, channel)
+        stats.setdefault(
+            key, {"score": 0.05, "networks": 0, "clients": 0, "wps": 0, "strong": 0}
+        )
         clients = len(network.get("clients", []) or [])
         signal = _safe_int(network.get("signal", -100), -100)
         strength = max(0.0, min(1.0, (100 + signal) / 70.0))
         score = 1.0 + (clients * 2.5) + (strength * 2.0)
         if network.get("wps"):
             score += 0.75
-            stats[channel]["wps"] += 1
+            stats[key]["wps"] += 1
         if signal >= -60:
-            stats[channel]["strong"] += 1
-        stats[channel]["score"] += score
-        stats[channel]["networks"] += 1
-        stats[channel]["clients"] += clients
+            stats[key]["strong"] += 1
+        stats[key]["score"] += score
+        stats[key]["networks"] += 1
+        stats[key]["clients"] += clients
 
         if network_band == BAND_2GHZ:
             for adjacent in range(max(1, channel - 2), min(13, channel + 2) + 1):
                 if adjacent == channel:
                     continue
-                stats.setdefault(adjacent, {"score": 0.05, "networks": 0, "clients": 0, "wps": 0, "strong": 0})
-                stats[adjacent]["score"] += score * 0.25
+                neighbour = (BAND_2GHZ, adjacent)
+                stats.setdefault(
+                    neighbour,
+                    {"score": 0.05, "networks": 0, "clients": 0, "wps": 0, "strong": 0},
+                )
+                stats[neighbour]["score"] += score * 0.25
 
     entries = []
-    for channel, data in stats.items():
+    for (band, channel), data in stats.items():
         score = float(data["score"])
         dwell_ms = int(min(max_dwell_ms, max(min_dwell_ms, 250 + (score * 220))))
         reason_parts = []
@@ -90,9 +102,6 @@ def build_adaptive_channel_plan(
             reason_parts.append("WPS observed")
         if not reason_parts:
             reason_parts.append("baseline sweep")
-        band = observed_bands.get(channel) or (
-            BAND_6GHZ if channel > 177 and include_6ghz else band_for_channel(channel)
-        )
         entries.append(
             ChannelPlanEntry(
                 channel=channel,

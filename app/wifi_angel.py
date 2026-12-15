@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sys
 from app.context.runtime_state import RuntimeState
 from typing import Optional
@@ -125,13 +126,13 @@ from config import (
 
 
 class WiFiAngel(RuntimeState):
-    def __init__(self):
+    def __init__(self, *, logs_root: Path | None = None, command_timeout: float | None = None):
         if os.geteuid() != 0:
             print("[bold red]Root privileges are required to run WiFiAngel.[/]")
             sys.exit(1)
 
-        logger = Logger()
-        runner = CommandRunner(logger=logger)
+        logger = Logger(logs_root=logs_root)
+        runner = CommandRunner(logger=logger, default_timeout=command_timeout)
         super().__init__(Console(theme=TUI_THEME, highlight=False), logger, runner, WiFiAdapterManager(runner))
         self.live = Live("", console=self.console, auto_refresh=False)
         render_welcome_banner(

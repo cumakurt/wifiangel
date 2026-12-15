@@ -86,7 +86,12 @@ def _start_adapter_watchdog(app) -> Optional[AdapterWatchdog]:
     interface = getattr(app, "interface_name", None)
     if adapter is None or not interface or not hasattr(adapter, "get_interface_type"):
         return None
-    return AdapterWatchdog(adapter, interface, on_change=adapter_change_handler(app))
+    return AdapterWatchdog(
+        adapter,
+        interface,
+        interval_seconds=float(getattr(app, "watchdog_interval_seconds", 5.0) or 5.0),
+        on_change=adapter_change_handler(app),
+    )
 
 
 def run_airodump_scan_loop(app) -> None:

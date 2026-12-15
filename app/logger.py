@@ -55,9 +55,9 @@ class _Fields(logging.Formatter):
 
 
 class Logger:
-    def __init__(self) -> None:
+    def __init__(self, *, logs_root: Path | None = None) -> None:
         self.timestamp = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid4().hex[:8]
-        self.log_dir = private_dir(LOGS_ROOT) / self.timestamp
+        self.log_dir = private_dir(Path(logs_root) if logs_root else LOGS_ROOT) / self.timestamp
         self.log_dir.mkdir(mode=0o700)
         self.scope: SessionScope | None = None
         self.results: list[dict[str, str]] = []

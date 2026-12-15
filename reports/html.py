@@ -169,14 +169,25 @@ def _scope_section(scope, language="en"):
     note = f"<p>{escape(summary())}</p>" if callable(summary) else ""
     targets = data.get("targets")
     target_text = ", ".join(str(item) for item in targets) if isinstance(targets, (list, tuple)) else ""
+    limit = data.get("time_limit_minutes")
     rows = (
-        ("Operator", data.get("operator") or ""),
-        ("Authorization", data.get("authorization_note") or ""),
-        ("Targets", target_text),
-        ("Interface", data.get("interface") or ""),
-        ("Started", data.get("started") or ""),
-        ("Time limit", f"{data.get('time_limit_minutes')} min" if data.get("time_limit_minutes") else "No limit"),
-        ("Mode", "Dry run" if data.get("dry_run") else "Live"),
+        (report_text("Operator", language=language), data.get("operator") or ""),
+        (report_text("Authorization", language=language), data.get("authorization_note") or ""),
+        (report_text("Targets", language=language), target_text),
+        (report_text("Interface", language=language), data.get("interface") or ""),
+        (report_text("Started", language=language), data.get("started") or ""),
+        (
+            report_text("Time limit", language=language),
+            report_text("{minutes} min", language=language, minutes=limit)
+            if limit
+            else report_text("No limit", language=language),
+        ),
+        (
+            report_text("Mode", language=language),
+            report_text("Dry run", language=language)
+            if data.get("dry_run")
+            else report_text("Live", language=language),
+        ),
     )
     return _section("Session scope", ("Field", "Value"), rows, note, language=language)
 

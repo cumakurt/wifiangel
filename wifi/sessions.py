@@ -28,7 +28,7 @@ class LabSession:
     hash_file: str
     detail: str
 
-    def to_report_row(self) -> dict[str, str]:
+    def to_report_row(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
             "label": self.label,
@@ -36,6 +36,8 @@ class LabSession:
             "status": self.status,
             "hash_file": self.hash_file,
             "detail": self.detail,
+            # The report timeline needs the timestamp to place the event.
+            "modified": self.modified,
         }
 
 
@@ -152,6 +154,10 @@ def _handshake_sessions(root: Path) -> list[LabSession]:
         return []
     sessions: list[LabSession] = []
     for child in sorted(root.iterdir()):
+        # A symlinked session would point the browser (and its exports) at a
+        # directory outside the capture tree.
+        if child.is_symlink():
+            continue
         try:
             modified = child.stat().st_mtime
         except OSError:
@@ -215,7 +221,7 @@ def _directory_sessions(
         return []
     sessions: list[LabSession] = []
     for child in sorted(root.iterdir()):
-        if not child.is_dir():
+        if child.is_symlink() or not child.is_dir():
             continue
         try:
             modified = child.stat().st_mtime

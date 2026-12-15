@@ -54,13 +54,27 @@ def _as_mapping(value: object) -> dict[str, Any]:
     return {}
 
 
+# Bound the read like the HTML report's ``_tail``: a long session log must not
+# be loaded whole into memory just to show the last few hundred events.
+MAX_LOG_BYTES = 256 * 1024
+MAX_LOG_LINES = 2000
+
+
 def _iter_log_lines(path: Path) -> Iterable[str]:
+    """Yield the tail of a log file, newest last."""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as stream:
-            for line in stream:
-                yield line.rstrip("\r\n")
+        size = path.stat().st_size
+        with path.open("rb") as raw:
+            if size > MAX_LOG_BYTES:
+                raw.seek(size - MAX_LOG_BYTES)
+                raw.readline()  # drop the partial first line
+            data = raw.read(MAX_LOG_BYTES)
     except (OSError, UnicodeError):
         return
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    # Keep the newest lines when a single window holds more than the cap.
+    for line in lines[-MAX_LOG_LINES:]:
+        yield line.rstrip("\r")
 
 
 def _fields(line: str) -> tuple[str, str, str]:

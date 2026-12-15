@@ -48,7 +48,10 @@ def index_capture_artifacts(
     seen_hashes: set[str] = set()
 
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in SUPPORTED_ARTIFACT_SUFFIXES:
+        # Never hash a file outside the capture root through a symlink.
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.suffix.lower() not in SUPPORTED_ARTIFACT_SUFFIXES:
             continue
         digest = sha256_file(path)
         if digest in seen_hashes:
@@ -77,10 +80,13 @@ def index_capture_artifacts(
         )
 
     if index_path:
-        index_path.parent.mkdir(parents=True, exist_ok=True)
-        index_path.write_text(
+        from app.privacy import write_private
+
+        # The index names local captures, so it is written owner-only and
+        # atomically rather than through a plain write_text().
+        write_private(
+            Path(index_path),
             json.dumps([artifact.to_dict() for artifact in artifacts], indent=2, sort_keys=True),
-            encoding="utf-8",
         )
     if evidence_path is not None:
         from wifi.evidence import build_manifest, write_manifest

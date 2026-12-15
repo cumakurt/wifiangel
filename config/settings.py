@@ -39,11 +39,10 @@ _TIMEOUT_BOUNDS = {
     "scan_interval_seconds": (0.2, 60.0),
     "watchdog_interval_seconds": (1.0, 120.0),
 }
-_COUNT_BOUNDS = {
-    "capture_timeout_seconds": (10, 86_400),
-    "auto_hack_capture_seconds": (30, 86_400),
-}
-_PATH_SETTINGS = {"wordlist", "rockyou_wordlist", "logs_root", "tmp_dir", "handshake_dir", "auto_hack_dir"}
+# Only settings with a real consumer live here. Artifact paths and capture
+# windows stay in ``config/defaults.py``; exposing them in the file without
+# wiring every reader would let the file silently disagree with the run.
+_PATH_SETTINGS = {"logs_root"}
 
 
 class ConfigError(ValueError):
@@ -60,14 +59,7 @@ class Settings:
     command_timeout_seconds: float = 15.0
     scan_interval_seconds: float = 1.05
     watchdog_interval_seconds: float = 5.0
-    capture_timeout_seconds: int = defaults.HANDSHAKE_CAPTURE_TIMEOUT_SECONDS
-    auto_hack_capture_seconds: int = 180
-    wordlist: Path = defaults.DEFAULT_WORDLIST
-    rockyou_wordlist: Path = defaults.ROCKYOU_WORDLIST
     logs_root: Path = defaults.LOGS_ROOT
-    tmp_dir: Path = defaults.TMP_DIR
-    handshake_dir: Path = defaults.HANDSHAKE_DIR
-    auto_hack_dir: Path = defaults.AUTO_HACK_SESSIONS_DIR
     source: str = "defaults"
 
     def as_dict(self) -> dict[str, Any]:
@@ -267,7 +259,7 @@ def _parse_array(value: str, *, number: int, source: str) -> list[Any]:
 def values_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Map ``WIFIANGEL_<SETTING>`` variables to setting names."""
     environment = os.environ if env is None else env
-    known = set(Settings.__dataclass_fields__)
+    known = set(Settings.__dataclass_fields__) - {"source"}
     values: dict[str, Any] = {}
     for name in sorted(known):
         variable = f"{ENV_PREFIX}{name.upper()}"
@@ -332,8 +324,6 @@ def _coerce(name: str, raw: Any) -> Any:
         return _as_bool(raw)
     if name in _TIMEOUT_BOUNDS:
         return _as_float(name, raw, _TIMEOUT_BOUNDS[name])
-    if name in _COUNT_BOUNDS:
-        return _as_int(name, raw, _COUNT_BOUNDS[name])
     raise ConfigError(f"{name} is not configurable")
 
 

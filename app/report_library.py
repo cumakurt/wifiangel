@@ -164,19 +164,21 @@ class _Summary(HTMLParser):
             self.active = None
 
 
+# The metric labels are localized, so parse the *value* and rely on the fixed
+# order the report emits: networks, observed clients, attachments.
 def _counts(metrics: list[str]) -> tuple[int, int | None, int] | None:
-    values = []
-    names = ("Networks", "Observed clients", "Attachments")
-    if len(metrics) != len(names):
+    if len(metrics) != 3:
         return None
-    for name, text in zip(names, metrics, strict=True):
-        value = text.removeprefix(name).strip()
-        if name == "Observed clients" and text == f"{name} {UNKNOWN}":
+    values: list[int | None] = []
+    for index, text in enumerate(metrics):
+        # Each card is "<label> <value>"; the value is the last token.
+        token = text.rsplit(None, 1)[-1] if text.strip() else ""
+        if token in {UNKNOWN, "—", "-"} and index == 1:
             values.append(None)
             continue
-        if not text.startswith(name) or not value.isdecimal() or len(value) > 15:
+        if not token.isdecimal() or len(token) > 15:
             return None
-        values.append(int(value))
+        values.append(int(token))
     return values[0], values[1], values[2]
 
 

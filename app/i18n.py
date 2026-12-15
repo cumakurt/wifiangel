@@ -269,6 +269,22 @@ REPORT_TURKISH: dict[str, str] = {
         "Manifest özeti: {digest} · Bu HTML dışa aktarımında doğrulama çalıştırılmadı; "
         "dosyaları yeniden karma değerinden geçirmek için oturum tarayıcısını kullanın."
     ),
+    "Target notes": "Hedef notları",
+    "Note": "Not",
+    "Created": "Oluşturma",
+    "Target": "Hedef",
+    "Message": "Mesaj",
+    "Operator": "Operatör",
+    "Authorization": "Yetkilendirme",
+    "Targets": "Hedefler",
+    "Interface": "Arayüz",
+    "Started": "Başlangıç",
+    "Time limit": "Süre sınırı",
+    "Mode": "Mod",
+    "No limit": "Sınır yok",
+    "Live": "Canlı",
+    "Dry run": "Deneme",
+    "{minutes} min": "{minutes} dk",
     "Partial history · {count} latest complete rows shown (500 rows or 256 KiB maximum).": (
         "Kısmi geçmiş · {count} en son tam satır gösteriliyor "
         "(en fazla 500 satır veya 256 KiB)."

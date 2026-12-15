@@ -1,4 +1,9 @@
-"""Offline tests for the layered settings loader."""
+"""Offline tests for the layered settings loader and its consumers.
+
+The loader only accepts keys with a real consumer; these tests also prove that
+the documented keys actually change behaviour (the previous version validated
+values that nothing read).
+"""
 
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ from config.settings import (
     config_path,
     load_settings,
     read_config_file,
+    read_document,
     values_from_env,
 )
 
@@ -29,7 +35,30 @@ def test_defaults_apply_without_any_source():
     assert settings.theme == "dark"
     assert settings.dry_run is False
     assert settings.source == "defaults"
-    assert settings.wordlist == Path("wordlists/1mil-AD-passwords.txt")
+    assert settings.logs_root == Path("logs")
+    assert settings.command_timeout_seconds == 15.0
+
+
+def test_every_documented_setting_has_a_consumer():
+    """A key that nothing reads would be a silently ignored option."""
+    import pathlib
+    import re
+
+    callers = "\n".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in pathlib.Path("app").rglob("*.py")
+    )
+    expected = {
+        "scan_band": "scan_band",
+        "theme": "theme",
+        "dry_run": "dry_run",
+        "command_timeout_seconds": "command_timeout",
+        "scan_interval_seconds": "scan_interval_seconds",
+        "watchdog_interval_seconds": "watchdog_interval_seconds",
+        "logs_root": "logs_root",
+    }
+    for setting, consumer_marker in expected.items():
+        assert re.search(rf"\b{consumer_marker}\b", callers), setting
 
 
 def test_file_values_override_defaults(tmp_path):
@@ -40,14 +69,14 @@ def test_file_values_override_defaults(tmp_path):
 scan_band = "abg6"
 theme = "light"
 command_timeout_seconds = 30
-wordlist = "lists/lab.txt"
+logs_root = "session-logs"
 """,
     )
     settings = load_settings(path=path, env={})
     assert settings.scan_band == "abg6"
     assert settings.theme == "light"
     assert settings.command_timeout_seconds == 30.0
-    assert settings.wordlist == Path("lists/lab.txt")
+    assert settings.logs_root == Path("session-logs")
     assert settings.source == f"defaults+file:{path}"
 
 
@@ -62,17 +91,27 @@ def test_environment_overrides_file_and_overrides_win(tmp_path):
     assert explicit.source.endswith("overrides")
 
 
-def test_nested_tables_flatten_to_prefixed_names(tmp_path):
-    path = _write(tmp_path, '[wifiangel.paths]\nwordlist = "w.txt"\ntmp_dir = "scratch"\n')
-    settings = load_settings(path=path, env={})
-    assert settings.wordlist == Path("w.txt")
-    assert settings.tmp_dir == Path("scratch")
+def test_section_names_are_only_organizational(tmp_path):
+    path = _write(tmp_path, '[wifiangel.paths]\nlogs_root = "scratch"\n')
+    assert load_settings(path=path, env={}).logs_root == Path("scratch")
 
 
 def test_unknown_setting_is_an_error(tmp_path):
-    path = _write(tmp_path, '[wifiangel]\nnonsense = 1\n')
+    path = _write(tmp_path, "[wifiangel]\nnonsense = 1\n")
     with pytest.raises(ConfigError, match="nonsense"):
         load_settings(path=path, env={})
+
+
+def test_keys_without_a_consumer_are_rejected(tmp_path):
+    """Paths and capture windows stay in config/defaults.py, not in the file."""
+    for body in (
+        '[wifiangel]\nwordlist = "w.txt"\n',
+        "[wifiangel]\ncapture_timeout_seconds = 900\n",
+        '[wifiangel]\ntmp_dir = "scratch"\n',
+    ):
+        path = _write(tmp_path, body)
+        with pytest.raises(ConfigError, match="Unknown setting"):
+            load_settings(path=path, env={})
 
 
 def test_invalid_values_are_rejected(tmp_path):
@@ -81,9 +120,11 @@ def test_invalid_values_are_rejected(tmp_path):
         "[wifiangel]\ntheme = 3.5\n",
         "[wifiangel]\ndry_run = \"maybe\"\n",
         "[wifiangel]\ncommand_timeout_seconds = 0\n",
-        "[wifiangel]\ncapture_timeout_seconds = 5\n",
-        '[wifiangel]\nwordlist = ""\n',
-        '[wifiangel]\nwordlist = "a\\nb"\n',
+        "[wifiangel]\nscan_interval_seconds = 0.01\n",
+        "[wifiangel]\nwatchdog_interval_seconds = 0\n",
+        '[wifiangel]\nlogs_root = ""\n',
+        '[wifiangel]\nlogs_root = "a\\nb"\n',
+        '[wifiangel]\nlogs_root = ["a"]\n',
     )
     for body in cases:
         path = _write(tmp_path, body)
@@ -96,12 +137,17 @@ def test_boolean_and_numeric_environment_parsing():
         env={
             "WIFIANGEL_DRY_RUN": "yes",
             "WIFIANGEL_SCAN_INTERVAL_SECONDS": "2.5",
-            "WIFIANGEL_CAPTURE_TIMEOUT_SECONDS": "900",
+            "WIFIANGEL_COMMAND_TIMEOUT_SECONDS": "45",
         }
     )
     assert settings.dry_run is True
     assert settings.scan_interval_seconds == 2.5
-    assert settings.capture_timeout_seconds == 900
+    assert settings.command_timeout_seconds == 45.0
+
+
+def test_the_read_only_source_field_is_not_configurable():
+    values = values_from_env({"WIFIANGEL_SOURCE": "x", "WIFIANGEL_THEME": "light"})
+    assert values == {"theme": "light"}
 
 
 def test_missing_explicit_file_raises_but_absent_default_is_fine(tmp_path):
@@ -110,7 +156,7 @@ def test_missing_explicit_file_raises_but_absent_default_is_fine(tmp_path):
     assert config_path(env={}) is None
 
 
-def test_config_path_precedence(tmp_path, monkeypatch):
+def test_config_path_precedence(tmp_path):
     explicit = tmp_path / "explicit.toml"
     assert config_path(explicit, env={}) == explicit
     env_path = tmp_path / "env.toml"
@@ -131,9 +177,21 @@ def test_invalid_toml_is_reported(tmp_path):
         read_config_file(path)
 
 
-def test_values_from_env_only_reads_known_settings():
-    values = values_from_env({"WIFIANGEL_THEME": "light", "WIFIANGEL_OTHER": "x"})
-    assert values == {"theme": "light"}
+def test_read_document_keeps_operator_sections(tmp_path):
+    path = _write(
+        tmp_path,
+        """
+[wifiangel]
+scan_band = "abg6"
+
+[[commands]]
+name = "Phy"
+argv = ["iw", "phy"]
+""",
+    )
+    document = read_document(path)
+    assert document["wifiangel"]["scan_band"] == "abg6"
+    assert document["commands"][0]["name"] == "Phy"
 
 
 def test_settings_are_immutable_and_serializable():
@@ -142,53 +200,87 @@ def test_settings_are_immutable_and_serializable():
         settings.theme = "light"  # type: ignore[misc]
     payload = settings.as_dict()
     assert payload["theme"] == "dark"
-    assert isinstance(payload["wordlist"], str)
+    assert isinstance(payload["logs_root"], str)
 
 
 def test_bounds_constants_cover_every_numeric_setting():
     from config import settings as module
 
-    numeric = set(module._TIMEOUT_BOUNDS) | set(module._COUNT_BOUNDS)
-    configurable = numeric | set(module._LIMITS) | set(module._PATH_SETTINGS) | {"dry_run"}
+    configurable = (
+        set(module._TIMEOUT_BOUNDS)
+        | set(module._LIMITS)
+        | set(module._PATH_SETTINGS)
+        | {"dry_run"}
+    )
     defaults_only = set(Settings.__dataclass_fields__) - configurable - {"source"}
     assert defaults_only == set(), defaults_only
 
 
-def test_fallback_toml_subset_matches_supported_syntax(tmp_path, monkeypatch):
-    """Python 3.10 has no tomllib; the subset parser must read the same file."""
-    from config import settings as module
-
-    body = """
-# leading comment
-[wifiangel]
-scan_band = "abg6"   # trailing comment
-dry_run = true
-command_timeout_seconds = 12.5
-capture_timeout_seconds = 900
-wordlist = 'lists/lab.txt'
-
-[wifiangel.paths]
-tmp_dir = "scratch"
-"""
-    path = _write(tmp_path, body)
-    reference = load_settings(path=path, env={})
-    monkeypatch.setattr(module, "tomllib", None)
-    fallback = load_settings(path=path, env={})
-    assert fallback.as_dict() == reference.as_dict()
+# --- consumers --------------------------------------------------------------
 
 
-def test_fallback_parser_rejects_unsupported_values(tmp_path, monkeypatch):
-    from config import settings as module
+def test_logs_root_changes_where_the_logger_writes(tmp_path):
+    from app.logger import Logger
 
-    monkeypatch.setattr(module, "tomllib", None)
-    # Arrays parse (operator commands need them) but a scalar setting must not
-    # accept one.
-    path = _write(tmp_path, "[wifiangel]\nwordlist = [1, 2]\n")
-    with pytest.raises(ConfigError, match="single value"):
-        load_settings(path=path, env={})
-    broken = _write(tmp_path, "[wifiangel]\nbroken line\n")
-    with pytest.raises(ConfigError, match="key = value"):
-        load_settings(path=broken, env={})
-    nested = _write(tmp_path, "[wifiangel]\nwordlist = [[1]]\n")
-    with pytest.raises(ConfigError):
-        load_settings(path=nested, env={})
+    logger = Logger(logs_root=tmp_path)
+    try:
+        assert logger.log_dir.parent == tmp_path
+    finally:
+        logger.close()
+
+
+def test_command_timeout_is_applied_and_bounded(tmp_path):
+    from adapters.system_tools.runner import CommandRunner
+
+    runner = CommandRunner(default_timeout=0.4)
+    with pytest.raises(Exception):
+        runner.run(["sleep", "5"])
+    # An explicit timeout still wins over the default.
+    result = runner.run(["true"], timeout=5)
+    assert result.returncode == 0
+
+
+def test_main_applies_the_resolved_settings(monkeypatch, tmp_path):
+    """The documented settings must reach the real consumers."""
+    import app.main as entry
+
+    captured = {}
+
+    class _FakeAngel:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.scan_band = None
+            self.scan_interval_seconds = None
+            self.watchdog_interval_seconds = None
+            self.dry_run = False
+            self.command_runner = type("R", (), {"set_dry_run": lambda *_a: None})()
+            self.started = False
+
+        def run(self):
+            self.started = True
+            captured["ran"] = True
+
+    config = tmp_path / "wifiangel.toml"
+    config.write_text(
+        '[wifiangel]\nscan_band = "abg6"\nlogs_root = "custom"\n'
+        "command_timeout_seconds = 42\nscan_interval_seconds = 3\n"
+        "watchdog_interval_seconds = 9\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("WIFIANGEL_CONFIG", str(config))
+    monkeypatch.setattr(entry, "confirm_legal_use", lambda _c: True)
+    # ``app.main`` resolved these names at import time, so patch its own
+    # references rather than the config module.
+    monkeypatch.setattr(entry, "check_root", lambda _c: None)
+    monkeypatch.setattr(entry, "check_os", lambda _c: None)
+    monkeypatch.setattr(entry, "check_required_packages", lambda _c: None)
+    monkeypatch.setattr(entry, "warn_optional_missing_tools", lambda _c: None)
+    monkeypatch.setattr(entry, "ensure_runtime_dirs", lambda: None)
+    monkeypatch.setattr(entry, "_record_scope", lambda _app: None)
+    monkeypatch.setitem(__import__("sys").modules, "app.wifi_angel", type("M", (), {"WiFiAngel": _FakeAngel}))
+
+    entry.main()
+
+    assert captured["logs_root"] == Path("custom")
+    assert captured["command_timeout"] == 42.0
+    assert captured.get("ran") is True

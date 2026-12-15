@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 from rich.prompt import Prompt
 
 from app.i18n import current_language, t
@@ -49,11 +51,16 @@ def _sae_menu(app) -> None:
                 ("0", t("Back", language=language)),
             ],
         )
-        choice = Prompt.ask(f"[heading]{t('Option', language=language)}[/]")
+        choice = Prompt.ask(
+            f"[heading]{t('Option', language=language)}[/]", console=app.console
+        )
         if choice == "0":
             return
         if choice == "1":
-            if _ensure_monitor_mode(app, "13"):
+            # The passive capture needs the radio in monitor mode; use the
+            # handshake key because "13" is deliberately not in the gate set
+            # (the downgrade lab manages the adapter itself).
+            if _ensure_monitor_mode(app, "3"):
                 run_sae_attack(app)
             return
         if choice == "2":
@@ -95,7 +102,9 @@ def run_attack_menu(app) -> None:
             ],
         )
 
-        choice = Prompt.ask(f"[heading]{t('Option', language=language)}[/]")
+        choice = Prompt.ask(
+            f"[heading]{t('Option', language=language)}[/]", console=app.console
+        )
         actions = {
             "1": app.capture_handshake,
             "2": app.show_deauth_menu,
@@ -115,9 +124,16 @@ def run_attack_menu(app) -> None:
             app.current_menu = "main"
             return
         action = actions.get(choice)
-        if action:
-            if _ensure_monitor_mode(app, choice):
-                action()
+        if action is None:
+            app.console.print("[warning]Choose a listed number.[/]")
+            continue
+        if not _ensure_monitor_mode(app, choice):
+            continue
+        try:
+            action()
+        except (OSError, ValueError, RuntimeError, AttributeError, subprocess.SubprocessError) as exc:
+            app.logger.error("Attack module %s failed: %s", choice, exc)
+            app.console.print("[error]Attack module unavailable. See the session log.[/]")
 
 
 def run_deauth_menu(app) -> None:
@@ -133,10 +149,18 @@ def run_deauth_menu(app) -> None:
             ],
         )
 
-        choice = Prompt.ask(f"[heading]{t('Option', language=language)}[/]")
+        choice = Prompt.ask(
+            f"[heading]{t('Option', language=language)}[/]", console=app.console
+        )
         actions = {"1": app.deauth_all_clients, "2": app.deauth_single_client}
         if choice == "0":
             break
         action = actions.get(choice)
-        if action:
+        if action is None:
+            app.console.print("[warning]Choose a listed number.[/]")
+            continue
+        try:
             action()
+        except (OSError, ValueError, RuntimeError, AttributeError, subprocess.SubprocessError) as exc:
+            app.logger.error("Deauth module %s failed: %s", choice, exc)
+            app.console.print("[error]Deauth module unavailable. See the session log.[/]")
