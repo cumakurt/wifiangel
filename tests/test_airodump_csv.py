@@ -101,3 +101,18 @@ Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ES
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_probed_essid_strips_quotes_and_exposed_whitespace():
+    """Quoted or single-quoted names must come back trimmed, in any order."""
+    from wifi.airodump_csv import parse_probed_essid_field
+
+    assert parse_probed_essid_field('  " Spaced Lab "  ') == ("Spaced Lab",)
+    assert parse_probed_essid_field("' '") == ()
+    assert parse_probed_essid_field('"Lab Net"') == ("Lab Net",)
+    assert parse_probed_essid_field("'Cafe'") == ("Cafe",)
+    assert parse_probed_essid_field('""') == ()
+    # Interior quotes are data and must survive.
+    assert parse_probed_essid_field("Cafe 'Bar'") == ("Cafe 'Bar'",)
+    # A lone quote is not a wrapper; the name stays trimmed and unchanged.
+    assert parse_probed_essid_field("' 0") == ("' 0",)

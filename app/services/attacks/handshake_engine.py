@@ -19,7 +19,7 @@ from rich.table import Table
 
 from adapters.system_tools import terminate_process
 from app.safety import sanitize_filename
-from app.services.attacks.capture_guard import CaptureGuard, report_interruption
+from app.services.attacks.capture_guard import CaptureGuard, report_interruption, report_scope_expired
 from app.services.runtime_helpers import ensure_networks_lock, require_selected_network
 from app.ui import BORDER_STYLE, render_playbook_panel
 from attacks.commands import aireplay_deauth, airodump_capture, hcxdumptool_capture, hcxpcapngtool_convert
@@ -228,7 +228,7 @@ def run_handshake_capture_engine(app) -> None:
         else:
             session.notes.append("hcxdumptool not found; PMKID source skipped")
 
-        guard = CaptureGuard(app)
+        guard = CaptureGuard(app, scope=getattr(app.logger, "scope", None))
         guard.start()
         with Live(_render_capture_status(session, best_report), console=app.console, refresh_per_second=4) as live:
             while True:
@@ -240,6 +240,12 @@ def run_handshake_capture_engine(app) -> None:
                     session.status = "failed"
                     session.notes.append(f"Adapter changed during capture: {guard.failure_reason()}")
                     report_interruption(app, guard)
+                    break
+
+                if guard.expired():
+                    session.status = "scope_expired"
+                    session.notes.append("Authorized capture window expired")
+                    report_scope_expired(app, guard)
                     break
 
                 if dump_proc.poll() is not None:

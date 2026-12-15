@@ -168,6 +168,25 @@ def _rogue_rows(rogue_findings: object) -> list[dict[str, Any]]:
     return rows
 
 
+def _note_rows(notes: object) -> list[dict[str, str]]:
+    """Operator notes, one row per annotated target."""
+    rows: list[dict[str, str]] = []
+    for item in notes or ():
+        data = _mapping(item)
+        if not data:
+            continue
+        rows.append(
+            {
+                "ssid": _text(data.get("ssid")),
+                "bssid": _text(data.get("bssid")).lower(),
+                "text": _text(data.get("text")),
+                "created": _text(data.get("created")),
+            }
+        )
+    rows.sort(key=lambda row: (row["bssid"], row["created"]))
+    return rows
+
+
 def _result_rows(results: object) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     try:
@@ -204,6 +223,7 @@ def export_payload(
     evidence: object = None,
     rogue_findings: object = None,
     results: object = None,
+    notes: object = None,
 ) -> dict[str, Any]:
     """Build the stable report payload shared by JSON and CSV exports."""
     scope_data = _mapping(scope) if scope is not None else None
@@ -216,6 +236,7 @@ def export_payload(
         "evidence": _evidence_payload(evidence),
         "rogue_findings": _rogue_rows(rogue_findings),
         "results": _result_rows(results),
+        "notes": _note_rows(notes),
     }
     return {key: payload[key] for key in sorted(payload)}
 
@@ -252,6 +273,19 @@ def _csv_rows_from_payload(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "name": _text(result.get("module")),
                 "status": _text(result.get("status")),
                 "detail": _text(result.get("detail")),
+            }
+        )
+    for note in payload.get("notes", []) or []:
+        if not isinstance(note, Mapping):
+            continue
+        rows.append(
+            {
+                CSV_SECTION: "note",
+                "kind": "note",
+                "key": _text(note.get("bssid")),
+                "name": _text(note.get("ssid")),
+                "status": "annotated",
+                "detail": _text(note.get("text")),
             }
         )
     rows.sort(key=lambda row: (row[CSV_SECTION], row["kind"], row["key"], row["name"]))

@@ -274,3 +274,61 @@ def test_main_menu_dry_run_journal_is_reported():
         pass
 
     assert _journal_size(_Bare()) == 0
+
+
+def test_private_report_includes_operator_notes(tmp_path):
+    from reports.html import generate_security_report
+
+    networks = {"aa:bb:cc:dd:ee:ff": {"ssid": "Lab", "channel": 6, "cipher": "WPA2/CCMP/PSK", "clients": {"x"}}}
+    notes = [{"ssid": "Lab", "bssid": "aa:bb:cc:dd:ee:ff", "text": "Retest on Friday", "created": "2026-12-15T10:00:00"}]
+    private = generate_security_report(tmp_path, "notes1", networks=networks, notes=notes, masked=False)
+    text = private.read_text(encoding="utf-8")
+    assert "Target notes" in text and "Retest on Friday" in text
+    masked = generate_security_report(tmp_path, "notes2", networks=networks, notes=notes, masked=True)
+    masked_text = masked.read_text(encoding="utf-8")
+    assert "Retest on Friday" not in masked_text
+    assert "aa:bb:cc:dd:ee:ff" not in masked_text
+
+
+def test_json_export_carries_notes_as_their_own_rows():
+    from reports.json_export import csv_rows, export_payload
+
+    payload = export_payload(
+        timestamp="t",
+        notes=[{"ssid": "Lab", "bssid": "AA:BB:CC:DD:EE:FF", "text": "retest", "created": "x"}],
+    )
+    assert payload["notes"][0]["bssid"] == "aa:bb:cc:dd:ee:ff"
+    assert [row["section"] for row in csv_rows(payload)] == ["note"]
+
+
+def test_logger_forwards_notes_to_the_report(tmp_path):
+    from app.logger import Logger
+    from app.services.system.notes import NoteBook
+
+    with patch("app.logger.LOGS_ROOT", tmp_path):
+        logger = Logger()
+        try:
+            notebook = NoteBook()
+            notebook.add("aa:bb:cc:dd:ee:ff", "Lab", "note text")
+            app = SimpleNamespace(
+                console=_console(),
+                logger=logger,
+                networks={},
+                report_attachments=[],
+                target_notes=notebook,
+                rogue_findings=(),
+            )
+
+            from app.services.tools import analysis_service
+
+            with (
+                patch.object(analysis_service, "snapshot_networks", return_value=[]),
+                patch.object(analysis_service.Prompt, "ask", return_value="private"),
+                patch.object(analysis_service, "_refresh_evidence_manifest"),
+            ):
+                analysis_service.run_generate_session_report(app)
+
+            report = logger.generate_report(networks={}, masked=False)
+            assert "note text" in report.read_text(encoding="utf-8")
+        finally:
+            logger.close()

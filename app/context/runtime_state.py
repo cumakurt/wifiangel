@@ -23,6 +23,8 @@ class RuntimeState:
     networks: dict = field(default_factory=dict)
     clients: dict = field(default_factory=dict)
     probe_ssids: tuple = ()
+    last_scan_snapshot: str | None = None
+    target_notes: object | None = None
     _networks_lock: Lock = field(default_factory=Lock)
     interface_name: str | None = None
     ap_interface: str | None = None

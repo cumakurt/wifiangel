@@ -6,10 +6,12 @@ import os
 import platform as system_platform
 import shutil
 import sys
-
-from rich.console import Console
+from typing import TYPE_CHECKING
 
 from app.privacy import private_dir
+
+if TYPE_CHECKING:  # keep the offline profile importable without Rich
+    from rich.console import Console
 
 from .defaults import OPTIONAL_SYSTEM_TOOLS, REQUIRED_SYSTEM_TOOLS, RUNTIME_DIRS
 

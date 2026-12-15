@@ -33,3 +33,20 @@ logs_root = "logs"
 tmp_dir = "tmp"
 handshake_dir = "handshake"
 auto_hack_dir = "auto_hack_sessions"
+
+# Operator-defined commands. Each entry is an argv list (never a shell string)
+# and runs through the same runner as the built-in tools, so dry-run journals
+# it, timeouts apply, and the exit status is reported. `confirm = false` skips
+# the per-run confirmation prompt; keep it true for anything that changes state.
+#
+# [[commands]]
+# name = "Radio capabilities"
+# argv = ["iw", "phy"]
+# timeout = 10
+# description = "Read-only radio capability dump"
+#
+# [[commands]]
+# name = "Neighbour table"
+# argv = ["ip", "neigh", "show"]
+# timeout = 5
+# confirm = false

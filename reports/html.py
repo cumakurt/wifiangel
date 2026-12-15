@@ -9,6 +9,7 @@ from html import escape
 from pathlib import Path
 
 from app.defense import defense_for_module
+from app.i18n import normalize_report_language, report_text
 from app.observations import client_count, display_count, observation_rows
 from app.privacy import log_line, write_private
 from wifi.evidence import EvidenceManifest, manifest_digest
@@ -103,7 +104,9 @@ def _row(values, tag="td"):
     return "<tr>" + "".join(f"<{cell}>{escape(log_line(str(v)))}</{tag}>" for v in values) + "</tr>"
 
 
-def _section(title, headers, rows, note=""):
+def _section(title, headers, rows, note="", *, language="en"):
+    title = report_text(title, language=language)
+    headers = tuple(report_text(header, language=language) for header in headers)
     body = "".join(_row(row) for row in rows)
     if not body and not note:
         return ""
@@ -158,7 +161,7 @@ def _evidence_view(evidence):
     }
 
 
-def _scope_section(scope):
+def _scope_section(scope, language="en"):
     data = _mapping(scope)
     if not data:
         return ""
@@ -175,10 +178,10 @@ def _scope_section(scope):
         ("Time limit", f"{data.get('time_limit_minutes')} min" if data.get("time_limit_minutes") else "No limit"),
         ("Mode", "Dry run" if data.get("dry_run") else "Live"),
     )
-    return _section("Session scope", ("Field", "Value"), rows, note)
+    return _section("Session scope", ("Field", "Value"), rows, note, language=language)
 
 
-def _evidence_section(evidence):
+def _evidence_section(evidence, language="en"):
     view = _evidence_view(evidence)
     if view is None:
         return ""
@@ -190,15 +193,43 @@ def _evidence_section(evidence):
         )
         for entry in view["entries"]
     )
-    digest = view["digest"] or "-"
+    digest = escape(view["digest"] or "-")
     note = (
-        f"<p>Manifest digest: {escape(digest)} · Verification was not run in this HTML export; "
-        "use the session browser to re-hash the files.</p>"
+        "<p>"
+        + report_text(
+            "Manifest digest: {digest} · Verification was not run in this HTML export; "
+            "use the session browser to re-hash the files.",
+            language=language,
+            digest=digest,
+        )
+        + "</p>"
     )
-    return _section("Capture evidence", ("File", "Size", "SHA-256"), rows, note)
+    return _section("Capture evidence", ("File", "Size", "SHA-256"), rows, note, language=language)
 
 
-def _results_section(results):
+def _notes_section(notes, language="en"):
+    """Operator notes, one row per annotated target (private reports only)."""
+    rows = []
+    for item in notes or ():
+        data = item if isinstance(item, dict) else _mapping(item)
+        if not data:
+            continue
+        rows.append(
+            (
+                data.get("ssid") or "-",
+                data.get("bssid") or "-",
+                data.get("text") or "",
+                data.get("created") or "",
+            )
+        )
+    if not rows:
+        return ""
+    return _section(
+        "Target notes", ("Network", "BSSID", "Note", "Created"), rows, language=language
+    )
+
+
+def _results_section(results, language="en"):
     rows = []
     for item in results or ():
         if isinstance(item, dict):
@@ -211,7 +242,9 @@ def _results_section(results):
             rows.append(tuple(data.get(key, "") for key in ("module", "target", "status", "detail")))
     if not rows:
         return ""
-    return _section("Assessment results", ("Module", "Target", "Status", "Detail"), rows)
+    return _section(
+        "Assessment results", ("Module", "Target", "Status", "Detail"), rows, language=language
+    )
 
 
 def _publish_export(path: Path, content: str) -> Path:
@@ -242,7 +275,10 @@ def generate_security_report(
     evidence=None,
     rogue_findings=None,
     results=None,
+    notes=None,
+    language: str | None = None,
 ) -> Path:
+    language = normalize_report_language(language)
     networks = networks or {}
     sessions = lab_sessions or []
     if not timestamp or Path(timestamp).name != timestamp:
@@ -290,22 +326,39 @@ def generate_security_report(
             "Defender guidance",
         )
     )
-    sections.append(_section("Network summary" if masked else "Assessment playbook", headers, rows))
+    sections.append(
+        _section(
+            "Network summary" if masked else "Assessment playbook",
+            headers,
+            rows,
+            language=language,
+        )
+    )
     if masked:
         sections.append(
-            _section("Lab sessions", ("Entry",), [(f"Session {i}",) for i in range(1, len(sessions) + 1)])
+            _section(
+                "Lab sessions",
+                ("Entry",),
+                [(f"Session {i}",) for i in range(1, len(sessions) + 1)],
+                language=language,
+            )
         )
         sections.append(
             _section(
                 "Capture evidence",
                 (),
                 (),
-                "<p>Evidence hashes are only included in a private export.</p>",
+                "<p>"
+                + report_text(
+                    "Evidence hashes are only included in a private export.", language=language
+                )
+                + "</p>",
+                language=language,
             )
         )
     else:
-        sections.append(_scope_section(scope))
-        sections.append(_evidence_section(evidence))
+        sections.append(_scope_section(scope, language=language))
+        sections.append(_evidence_section(evidence, language=language))
         if rogue_findings:
             rogue_rows = []
             for finding in rogue_findings:
@@ -322,14 +375,17 @@ def generate_security_report(
                     "Rogue AP findings",
                     ("Severity", "Kind", "SSID", "BSSID", "Channel", "Detail"),
                     rogue_rows,
+                    language=language,
                 )
             )
-        sections.append(_results_section(results))
+        sections.append(_results_section(results, language=language))
+        sections.append(_notes_section(notes, language=language))
         sections.append(
             _section(
                 "Lab sessions",
                 ("Kind", "Label", "Status", "Detail"),
                 ((s.get(k, "") for k in ("kind", "label", "status", "detail")) for s in sessions),
+                language=language,
             )
         )
         for name, title, label in (
@@ -340,45 +396,80 @@ def generate_security_report(
         ):
             lines, limited = _tail(log_dir / f"{name}.log")
             note = (
-                f"<p>Partial history · {len(lines)} latest complete rows shown (500 rows or 256 KiB maximum).</p>"
+                "<p>"
+                + report_text(
+                    "Partial history · {count} latest complete rows shown "
+                    "(500 rows or 256 KiB maximum).",
+                    language=language,
+                    count=len(lines),
+                )
+                + "</p>"
                 if limited
                 else ""
             )
-            sections.append(_section(title, ("Time", label, "Message"), map(_fields, lines), note))
+            sections.append(
+                _section(title, ("Time", label, "Message"), map(_fields, lines), note, language=language)
+            )
         events = build_timeline(log_dir=log_dir, sessions=sessions, manifest=evidence, limit=200)
         timeline_rows = (
             (event.at.isoformat(timespec="seconds"), event.source, event.kind, event.text)
             for event in events
         )
-        timeline_note = "" if events else "<p>No timestamped events were readable.</p>"
+        timeline_note = (
+            ""
+            if events
+            else "<p>" + report_text("No timestamped events were readable.", language=language) + "</p>"
+        )
         sections.append(
-            _section("Timeline", ("Time", "Source", "Kind", "Text"), timeline_rows, timeline_note)
+            _section(
+                "Timeline",
+                ("Time", "Source", "Kind", "Text"),
+                timeline_rows,
+                timeline_note,
+                language=language,
+            )
         )
     metrics = (
-        ("Networks", len(rows)),
-        ("Observed clients", display_count(None if incomplete else len(known_clients))),
-        ("Attachments", len(sessions)),
+        (report_text("Networks", language=language), len(rows)),
+        (
+            report_text("Observed clients", language=language),
+            display_count(None if incomplete else len(known_clients)),
+        ),
+        (report_text("Attachments", language=language), len(sessions)),
     )
     note = ""
     if incomplete:
-        note = (f"<p>Client counts unavailable for {incomplete} network(s). "
-                f"Distinct clients in complete records only: {len(known_clients)}.</p>")
+        note = (
+            "<p>"
+            + report_text(
+                "Client counts unavailable for {count} network(s). "
+                "Distinct clients in complete records only: {clients}.",
+                language=language,
+                count=incomplete,
+                clients=len(known_clients),
+            )
+            + "</p>"
+        )
     cards = "".join(f"<div>{name} <strong>{n}</strong></div>" for name, n in metrics)
-    mode = (
+    mode = report_text(
         "Masked summary · names, identifiers and logs omitted"
         if masked
-        else "Private · contains local identifiers"
+        else "Private · contains local identifiers",
+        language=language,
     )
-    body = "".join(sections) or "<section>No session data available.</section>"
-    content = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+    body = "".join(sections) or (
+        "<section>" + report_text("No session data available.", language=language) + "</section>"
+    )
+    title = report_text("WiFiAngel · Session report", language=language)
+    content = f"""<!doctype html><html lang="{language}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WiFiAngel · Session report</title><style>{REPORT_CSS}</style></head>
-<body><header><h1>WiFiAngel · Session report</h1><p>{datetime.now().astimezone().isoformat(timespec="seconds")} · {mode}</p></header>
+<title>{escape(title)}</title><style>{REPORT_CSS}</style></head>
+<body><header><h1>{escape(title)}</h1><p>{datetime.now().astimezone().isoformat(timespec="seconds")} · {mode}</p></header>
 <div class="metrics">{cards}</div>{note}
 <div id="toolbar" class="toolbar" hidden>
-<label>Filter rows <input type="search" id="filter" placeholder="Search this report"></label>
-<button type="button" id="reset">Reset</button>
+<label>{report_text("Filter rows", language=language)} <input type="search" id="filter" placeholder="{report_text("Search this report", language=language)}"></label>
+<button type="button" id="reset">{report_text("Reset", language=language)}</button>
 <output id="count" for="filter" aria-live="polite"></output></div>
-{body}<footer>Counts reflect saved observations. A dash means missing or invalid data. Devices may have disconnected.</footer>
+{body}<footer>{report_text("Counts reflect saved observations. A dash means missing or invalid data. Devices may have disconnected.", language=language)}</footer>
 <script>{REPORT_FILTER}</script></body></html>"""
     return _publish_export(path, content)

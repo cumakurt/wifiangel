@@ -15,7 +15,7 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from adapters.system_tools import terminate_process
-from app.services.attacks.capture_guard import CaptureGuard, report_interruption
+from app.services.attacks.capture_guard import CaptureGuard, report_interruption, report_scope_expired
 from app.safety import sanitize_filename
 from app.services.attacks.handshake_engine import (
     pmkid_file_contains_bssid,
@@ -188,7 +188,7 @@ def run_sae_attack(app) -> None:
     matched = False
     start = time.monotonic()
     last_convert = 0.0
-    guard = CaptureGuard(app)
+    guard = CaptureGuard(app, scope=getattr(app.logger, "scope", None))
     guard.start()
     try:
         process = spawn_process(
@@ -206,6 +206,9 @@ def run_sae_attack(app) -> None:
                 live.update(_capture_status_table(int(elapsed), found=matched))
                 if guard.lost():
                     report_interruption(app, guard)
+                    break
+                if guard.expired():
+                    report_scope_expired(app, guard)
                     break
                 if process.poll() is not None:
                     app.console.print("\n[warning]hcxdumptool exited before the capture window ended.[/]")

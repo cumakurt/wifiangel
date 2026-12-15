@@ -206,7 +206,9 @@ def parse_probed_essid_field(value: str) -> tuple[str, ...]:
     names: list[str] = []
     seen: set[str] = set()
     for part in str(value or "").replace(";", ",").split(","):
-        name = part.strip().strip('"').strip("'")
+        # Quotes may wrap the name or sit inside it; strip them and the
+        # whitespace they exposed, in any order ("' 0" -> "0", not " 0").
+        name = _strip_quotes_and_space(part)
         if not name or name.lower() in {"<hidden network>", "(not associated)"}:
             continue
         if name in seen:
@@ -214,6 +216,19 @@ def parse_probed_essid_field(value: str) -> tuple[str, ...]:
         seen.add(name)
         names.append(name)
     return tuple(names)
+
+
+def _strip_quotes_and_space(value: str) -> str:
+    """Trim whitespace and matching surrounding quotes.
+
+    Only a *matched* pair is removed, so an interior quote survives
+    (``Cafe 'Bar'`` keeps its quotes) while a quoted name is unwrapped
+    (``"Lab Net"`` -> ``Lab Net``). Whitespace exposed by unwrapping is trimmed.
+    """
+    text = str(value or "").strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1].strip()
+    return text
 
 
 def station_probe_rows(stations: list[dict[str, str]]) -> list[tuple[str, str | None, tuple[str, ...]]]:

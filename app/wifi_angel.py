@@ -110,6 +110,7 @@ from app.services.tools.speed_test_service import run_speed_test as svc_run_spee
 from app.services.tools.session_browser import run_session_browser as svc_run_session_browser
 from app.services.tools.technical_service import run_technical_intelligence_menu as svc_run_technical_intelligence_menu
 from app.controllers.attack_menu import run_attack_menu as ctrl_run_attack_menu, run_deauth_menu as ctrl_run_deauth_menu
+from app.controllers.lab_toolkit import run_lab_toolkit as ctrl_run_lab_toolkit
 from app.controllers.app_controller import run_application_loop as ctrl_run_application_loop
 from app.controllers.main_menu import run_main_menu as ctrl_run_main_menu
 from app.controllers.tools_menu import run_tools_menu as ctrl_run_tools_menu, run_wifi_adapter_settings as ctrl_run_wifi_adapter_settings
@@ -346,6 +347,16 @@ class WiFiAngel(RuntimeState):
     def import_external_evidence(self):
         """Imports Kismet/Wigle/airodump scan files into the session network list"""
         return svc_run_import_external_evidence(self)
+
+    def lab_toolkit(self):
+        """Diagnostics, evidence, comparison and maintenance utilities"""
+        return ctrl_run_lab_toolkit(self)
+
+    def compare_sessions(self):
+        """Finds an export pair and diffs it (Lab toolkit entry 2)"""
+        from app.services.tools.compare_service import compare_sessions as _compare
+
+        return _compare(self)
 
     def bluetooth_iot_scanner(self):
         svc_run_bluetooth_iot_scanner(self)

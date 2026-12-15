@@ -44,6 +44,7 @@ GROUPS = (
             ("20", "Probe SSIDs", "probe_ssid_table"),
             ("22", "Rogue AP detector", "rogue_ap_detector"),
             ("23", "Import external scan", "import_external_evidence"),
+            ("24", "Lab toolkit", "lab_toolkit"),
         ),
     ),
     (

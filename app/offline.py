@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import shutil
 import subprocess
 import os
 import sys
@@ -92,6 +94,91 @@ def health(environment: Path, tr: bool) -> int:
     return 0
 
 
+_DOCTOR_TIMEOUT_SECONDS = 5
+
+
+def _doctor_probe(command: list[str]) -> str:
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=_DOCTOR_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+def _doctor_tools(mapping) -> dict[str, bool]:
+    tools: list[str] = []
+    for group in mapping.values():
+        for tool in group:
+            if tool not in tools:
+                tools.append(tool)
+    return {tool: shutil.which(tool) is not None for tool in tools}
+
+
+def _doctor_tool_lists() -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """Required/optional tool maps.
+
+    The offline profile ships ``app/`` and ``wifiangel.py`` only, so a missing
+    ``config`` package degrades to an empty tool list instead of breaking the
+    whole diagnostic.
+    """
+    try:
+        from config.defaults import OPTIONAL_SYSTEM_TOOLS, REQUIRED_SYSTEM_TOOLS
+    except ImportError:
+        return {}, {}
+    return dict(REQUIRED_SYSTEM_TOOLS), dict(OPTIONAL_SYSTEM_TOOLS)
+
+
+def doctor(tr: bool) -> int:
+    """Read-only environment diagnosis that needs neither root nor the TUI."""
+    try:
+        from app.services.system.doctor_service import doctor_exit_code, doctor_report
+    except ImportError as exc:
+        print(("Ortam denetimi kullanılamıyor: " if tr else "Environment doctor unavailable: ") + str(exc))
+        return 1
+
+    required, optional = _doctor_tool_lists()
+    try:
+        is_root = os.geteuid() == 0
+    except AttributeError:
+        is_root = False
+    try:
+        from config.defaults import HANDSHAKE_DIR as capture_dir
+    except ImportError:
+        capture_dir = Path("handshake")
+    disk_target = Path(capture_dir) if Path(capture_dir).is_dir() else Path(".")
+    try:
+        disk_free = shutil.disk_usage(disk_target).free
+    except OSError:
+        disk_free = 0
+    try:
+        has_pip = importlib.util.find_spec("pip") is not None
+    except (ImportError, ValueError):
+        has_pip = False
+    facts = {
+        "python_version": sys.version_info,
+        "required": _doctor_tools(required),
+        "optional": _doctor_tools(optional),
+        "is_root": is_root,
+        "rfkill": _doctor_probe(["rfkill", "list"]),
+        "regulatory": _doctor_probe(["iw", "reg", "get"]),
+        "iw_phy": _doctor_probe(["iw", "phy"]),
+        "hashcat": _doctor_probe(["hashcat", "-I"]),
+        "disk_free": disk_free,
+        "venv": sys.prefix,
+        "has_pip": has_pip,
+    }
+    print("Ortam denetimi" if tr else "Environment doctor")
+    print(doctor_report(facts))
+    return doctor_exit_code(facts)
+
+
 def main(argv: list[str] | None = None) -> int | None:
     parser = argparse.ArgumentParser(description="WiFiAngel · offline reports and diagnostics")
     parser.add_argument("--version", action="version", version=f"WiFiAngel {version()}")
@@ -102,6 +189,7 @@ def main(argv: list[str] | None = None) -> int | None:
     group.add_argument("--home", action="store_true", help="open the offline main menu")
     group.add_argument("--dashboard", action="store_true", help="browse saved reports in the terminal")
     group.add_argument("--health", action="store_true", help="read-only Python environment check")
+    group.add_argument("--doctor", action="store_true", help="read-only environment self-diagnosis")
     parser.add_argument(
         "--older-than", type=int, metavar="DAYS", help="list older reports for manual retention review"
     )
@@ -135,6 +223,8 @@ def main(argv: list[str] | None = None) -> int | None:
     base = Path(os.environ.get("WIFIANGEL_REPORT_ROOT", "."))
     if args.health:
         return health(environment, tr)
+    if args.doctor:
+        return doctor(tr)
     if args.dashboard or args.home:
         try:
             from app.ui.report_dashboard import run_dashboard, run_home

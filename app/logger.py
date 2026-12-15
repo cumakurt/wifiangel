@@ -62,6 +62,7 @@ class Logger:
         self.scope: SessionScope | None = None
         self.results: list[dict[str, str]] = []
         self.rogue_findings: tuple = ()
+        self.target_notes: tuple = ()
         self._streams = []
         self.logger = self._stream("main", "levelname", "message")
         self.attack_logger = self._stream("attacks", "attack_type", "message")
@@ -175,6 +176,7 @@ class Logger:
         lab_sessions: list | None = None,
         *,
         masked: bool = True,
+        language: str | None = None,
     ) -> Path:
         from wifi.artifacts import evidence_path_for
         from wifi.evidence import read_manifest
@@ -191,4 +193,6 @@ class Logger:
             evidence=evidence,
             results=self.results,
             rogue_findings=self.rogue_findings or None,
+            notes=self.target_notes or None,
+            language=language,
         )

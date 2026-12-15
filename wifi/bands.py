@@ -9,6 +9,7 @@ that 6 GHz).
 
 from __future__ import annotations
 
+import re
 from typing import Iterable, Optional, Sequence
 
 from config.defaults import CHANNELS_2GHZ, CHANNELS_5GHZ, CHANNELS_6GHZ
@@ -112,26 +113,29 @@ def hostapd_hw_mode_for_band(band: object) -> str:
     return "g" if normalize_band(band) == BAND_2GHZ else "a"
 
 
-def parse_iw_phy_6ghz_support(output: str) -> bool:
-    """True when ``iw phy``/``iw list`` reports a channel at or above 5955 MHz."""
-    return BAND_6GHZ in parse_iw_phy_bands(output)
+# ``iw phy`` lists channel entries as ``* 2412 MHz [1]``; the unit is the only
+# reliable marker. Scanning bare integers instead picks up buffer sizes such as
+# ``Max AMSDU length: 7935 bytes`` and invents 6 GHz support on 2.4 GHz radios.
+_FREQUENCY_RE = re.compile(r"(?<!\d)(\d{4,5})\s*MHz\b")
 
 
 def parse_iw_phy_bands(output: str) -> tuple[str, ...]:
     """Bands reported by ``iw phy``/``iw list`` based on listed frequencies."""
     found: set[str] = set()
-    for line in str(output or "").splitlines():
-        for token in line.replace("[", " ").replace("]", " ").split():
-            if not token.isdigit():
-                continue
-            frequency = int(token)
-            if 2400 <= frequency < 2500:
-                found.add(BAND_2GHZ)
-            elif 5150 <= frequency < 5935:
-                found.add(BAND_5GHZ)
-            elif frequency >= _SIX_GHZ_MIN_FREQ_MHZ:
-                found.add(BAND_6GHZ)
+    for match in _FREQUENCY_RE.finditer(str(output or "")):
+        frequency = int(match.group(1))
+        if 2400 <= frequency < 2500:
+            found.add(BAND_2GHZ)
+        elif 5150 <= frequency < 5935:
+            found.add(BAND_5GHZ)
+        elif frequency >= _SIX_GHZ_MIN_FREQ_MHZ:
+            found.add(BAND_6GHZ)
     return tuple(band for band in (BAND_2GHZ, BAND_5GHZ, BAND_6GHZ) if band in found)
+
+
+def parse_iw_phy_6ghz_support(output: str) -> bool:
+    """True when ``iw phy``/``iw list`` reports a channel at or above 5955 MHz."""
+    return BAND_6GHZ in parse_iw_phy_bands(output)
 
 
 def format_channel_list(channels: Iterable[int], *, limit: int = 12) -> str:

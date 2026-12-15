@@ -39,6 +39,13 @@ def normalize_language(value: object) -> str:
     return _ALIASES.get(base, "en")
 
 
+def normalize_report_language(value: object = None) -> str:
+    """Resolve a report language, defaulting to ``WIFIANGEL_LANG`` and then ``en``."""
+    if value is None:
+        value = os.environ.get("WIFIANGEL_LANG")
+    return normalize_language(value)
+
+
 def current_language(app=None) -> str:
     """Resolve the active language from the app, the test override, or the environment."""
     if app is not None:
@@ -81,6 +88,20 @@ def t(text: str, *, language: str | None = None, **params) -> str:
     """Translate an English label, falling back to the key itself."""
     code = current_language() if language is None else normalize_language(language)
     result = TURKISH.get(text, text) if code == "tr" else text
+    if params:
+        return _format_safely(result, params)
+    return result
+
+
+def report_text(text: str, *, language: str | None = None, **params) -> str:
+    """Translate one fixed report label, falling back to the key itself.
+
+    Report localization is deliberately separate from the interactive language
+    override: a caller that does not pass ``language`` gets ``WIFIANGEL_LANG``
+    (or English), never the TUI's temporary selection.
+    """
+    code = normalize_report_language(language)
+    result = REPORT_TURKISH.get(text, text) if code == "tr" else text
     if params:
         return _format_safely(result, params)
     return result
@@ -154,6 +175,9 @@ TURKISH: dict[str, str] = {
     "Probe SSIDs": "Yoklama SSID'leri",
     "Rogue AP detector": "Sahte AP dedektörü",
     "Import external scan": "Harici taramayı içe aktar",
+    "Lab toolkit": "Laboratuvar araçları",
+    "Resume last scan": "Son taramayı sürdür",
+    "Add target note": "Hedef notu ekle",
     "Export HTML": "HTML dışa aktar",
     "Session browser": "Oturum tarayıcısı",
     # Technical intelligence submenu.
@@ -172,4 +196,87 @@ TURKISH: dict[str, str] = {
     "WPS risk analyzer": "WPS risk analizcisi",
     "Channel Hopper Optimizer": "Kanal atlatıcı optimize edici",
     "WPS PIN and lockout checker": "WPS PIN ve kilit denetleyicisi",
+}
+
+# Fixed report vocabulary. Target data (SSIDs, addresses, notes, log text) is
+# never part of this catalog and must pass through unchanged.
+REPORT_TURKISH: dict[str, str] = {
+    # Section titles.
+    "Network summary": "Ağ özeti",
+    "Assessment playbook": "Değerlendirme rehberi",
+    "Lab sessions": "Laboratuvar oturumları",
+    "System events": "Sistem olayları",
+    "Network activity": "Ağ etkinliği",
+    "Client connections": "İstemci bağlantıları",
+    "Assessment events": "Değerlendirme olayları",
+    "Session scope": "Oturum kapsamı",
+    "Capture evidence": "Yakalama kanıtı",
+    "Rogue AP findings": "Sahte AP bulguları",
+    "Assessment results": "Değerlendirme sonuçları",
+    "Timeline": "Zaman çizelgesi",
+    "Defender guidance": "Savunma önerisi",
+    # Column headers.
+    "Network": "Ağ",
+    "BSSID": "BSSID",
+    "AKM": "AKM",
+    "Security": "Güvenlik",
+    "Observed clients": "Gözlenen istemciler",
+    "Network packets": "Ağ paketleri",
+    "Module": "Modül",
+    "Field": "Alan",
+    "Value": "Değer",
+    "Kind": "Tür",
+    "Label": "Etiket",
+    "Status": "Durum",
+    "Detail": "Ayrıntı",
+    "File": "Dosya",
+    "Size": "Boyut",
+    "SHA-256": "SHA-256",
+    "Severity": "Önem",
+    "Channel": "Kanal",
+    "Time": "Zaman",
+    "Source": "Kaynak",
+    "Text": "Metin",
+    "Entry": "Girdi",
+    "Level": "Düzey",
+    "Event": "Olay",
+    "Client": "İstemci",
+    # Metric names.
+    "Networks": "Ağlar",
+    "Attachments": "Ekler",
+    # Header, footer and toolbar.
+    "WiFiAngel · Session report": "WiFiAngel · Oturum raporu",
+    "Counts reflect saved observations. A dash means missing or invalid data. "
+    "Devices may have disconnected.": (
+        "Sayımlar kaydedilmiş gözlemlere dayanır. Tire, eksik veya geçersiz veriyi "
+        "gösterir. Cihazların bağlantısı kesilmiş olabilir."
+    ),
+    "Filter rows": "Satırları filtrele",
+    "Reset": "Sıfırla",
+    "Search this report": "Bu raporda ara",
+    # Mode lines.
+    "Masked summary · names, identifiers and logs omitted": (
+        "Maskelenmiş özet · adlar, tanımlayıcılar ve günlükler çıkarıldı"
+    ),
+    "Private · contains local identifiers": "Özel · yerel tanımlayıcılar içerir",
+    # Notices and partial-history sentences.
+    "No session data available.": "Oturum verisi yok.",
+    "Evidence hashes are only included in a private export.": (
+        "Kanıt özetleri yalnızca özel dışa aktarımda yer alır."
+    ),
+    "Manifest digest: {digest} · Verification was not run in this HTML export; "
+    "use the session browser to re-hash the files.": (
+        "Manifest özeti: {digest} · Bu HTML dışa aktarımında doğrulama çalıştırılmadı; "
+        "dosyaları yeniden karma değerinden geçirmek için oturum tarayıcısını kullanın."
+    ),
+    "Partial history · {count} latest complete rows shown (500 rows or 256 KiB maximum).": (
+        "Kısmi geçmiş · {count} en son tam satır gösteriliyor "
+        "(en fazla 500 satır veya 256 KiB)."
+    ),
+    "No timestamped events were readable.": "Zaman damgalı olay okunamadı.",
+    "Client counts unavailable for {count} network(s). "
+    "Distinct clients in complete records only: {clients}.": (
+        "{count} ağ için istemci sayıları kullanılamıyor. "
+        "Yalnızca tam kayıtlardaki benzersiz istemciler: {clients}."
+    ),
 }

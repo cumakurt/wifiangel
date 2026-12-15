@@ -18,6 +18,7 @@ python3 wifiangel.py --offline --filter 2026 --lang tr
 python3 wifiangel.py --offline --older-than 30
 python3 wifiangel.py --offline path/to/report.html
 python3 wifiangel.py --health
+python3 wifiangel.py --doctor
 python3 wifiangel.py --version
 ~~~
 
@@ -51,6 +52,8 @@ The offline profile uses Python 3.10+ and Rich. `./run.sh --home` opens the Turk
 The list uses modification time and reads file metadata once per refresh. Opening a report checks its current date and size. A notice appears if either has changed. The age filter counts full 24-hour periods. A comparison shows the second report minus the first. These are changes in saved totals. Older reports without all three counts can be previewed but cannot supply a difference. Output redirected to a file or pipe contains a single screen. Use `--offline` for the full listing.
 
 The shell launcher finds reports relative to the project, including when called from another directory. An explicit relative preview path is resolved from the caller’s directory. Direct Python invocations list reports from the current working directory.
+
+`--doctor` prints a read-only environment diagnosis — Python version, required and optional tools, root, `rfkill`, regulatory domain, `iw phy` bands, hashcat backend, free disk and the virtual environment — and returns 0 when nothing failed, 1 when a check failed, 2 on bad arguments. It needs no root and writes nothing.
 
 Both the interactive dashboard and the plain listing return 1 for incomplete listings. The health check asks the local environment’s interpreter to import Rich and checks its actual Python version against the recorded version. It returns 1 for a missing or inconsistent environment, an unavailable dashboard dependency or a timeout. The pip and pytest indicators are informational. Invalid arguments return 2.
 
@@ -124,6 +127,7 @@ All attack flows assume a **selected target** where applicable. The app asks for
 | **21** | **Session browser** | Browse `handshake/`, `auto_hack_sessions/`, `logs/mitm/`, and hashcat jobs. Re-validate artifacts, queue a dictionary hashcat job, or attach rows to the Tools 19 HTML report. |
 | **22** | **Rogue AP detector** | Defensive analysis over the scan snapshot (plus a bounded live sniff when the radio is monitoring): duplicate SSID from several BSSIDs, an **open clone** of a secured SSID, locally administered (spoofed) AP MACs, probed SSIDs advertised by many BSSIDs, WPS on open networks, and deauth floods. Findings are severity-ranked and logged. |
 | **23** | **Import external scan** | Imports a **Kismet `.netxml`**, **Wigle CSV** or **airodump CSV** file, previews the parsed networks, and merges them into the current network list without overwriting richer existing records. Every import writes a provenance record (`logs/<session>/imports.json`: format, path, SHA-256, count) and refuses symlinks, unknown formats and files above 8 MiB. |
+| **24** | **Lab toolkit** | One submenu for the maintenance utilities: **environment doctor**, **compare two exports**, **export an evidence bundle**, **merge capture hashes**, **WPS PIN runner**, **retention preview**, **radio role planner**, **user commands** and **scheduled checks**. Entries load lazily, so a missing optional component shows one clear message instead of breaking the menu. |
 
 ### Automated assessment workflow
 
@@ -157,6 +161,8 @@ Automated **lab-style** pipeline. Legal-use confirmation is requested once at st
 | **Assessment results** | Handshake, PMKID, hybrid, WEP, SAE and EAP runs record a bounded result row (module, target, status, detail) through the logger, so the report and the JSON export answer "what did this session actually achieve?" without reading raw logs. |
 | **JSON/CSV export** | `reports/json_export.py` writes a stable `wifiangel/report/v1` payload, a flat CSV with a `section` column, and a `diff_payloads` helper for comparing two assessments (added/removed/changed networks and results). Files are owner-only. |
 | **Timeline** | `wifi/timeline.py` merges the tab-separated session logs, manifest milestones and session rows into one chronological, bounded, redacted list, used by both the session browser and the private report. |
+| **Target notes** | Operator notes per BSSID are stored in `logs/<session>/target_notes.json`, shown as a **Target notes** section in the private report, and exported as their own `note` rows in the JSON/CSV output. |
+| **Report language** | The HTML report follows the menu language (or `WIFIANGEL_LANG`). Fixed labels — sections, columns, metrics, header/footer, toolbar and the masked/private lines — are translated to Turkish; target data, notes, log text and paths never are. |
 
 ### Bands, 6 GHz and the defender view
 
@@ -192,6 +198,10 @@ These behaviors are covered by regression tests and hold even when a tool misbeh
 | Evidence integrity | Verification is read-only; changed or missing artifacts are reported with their relative path and never overwritten. |
 | Scope handling | The authorization record is validated (no control characters, bounded lengths), stored owner-only, and redacted through the existing privacy helper. |
 | Watchdog | A capture or scan stops with an actionable message when the interface disappears or leaves monitor mode; recovery never resurrects a stale session. |
+| Deletion guard | Retention deletes nothing without two explicit confirmations and skips protected paths; symlinks and out-of-root paths are refused. |
+| Scope limit | The recorded time limit is enforced: capture loops stop when it expires and the session is marked accordingly. |
+| Doctor reads only | The environment doctor never changes state; `--doctor` needs no root and writes nothing. |
+| User commands | Only argv lists from the local config file run, with validation, bounded output, a timeout and the dry-run journal. |
 
 ---
 
@@ -340,6 +350,8 @@ The launcher:
 | **8** | Toggle **dry-run rehearsal** (records every command instead of running it) |
 | **9** | Cycle the **scan band** (`abg` / `abg6`) |
 | **l** | Switch the menu language (**English** / **Türkçe**) |
+| **r** | **Resume last scan** — load the newest persisted scan snapshot (`logs/<session>/scan.json`) |
+| **n** | **Add a target note** for the selected network |
 | **0** | **Exit** (stops background work and attempts pending session recovery) |
 
 ~~~text
@@ -358,6 +370,8 @@ The launcher:
 │    8  Toggle dry-run rehearsal                                               │
 │    9  Scan band: abg (abg / abg6)                                            │
 │    l  Language: English                                                      │
+│    r  Resume last scan                                                       │
+│    n  Add target note                                                        │
 │    0  Exit                                                                   │
 │                                                                              │
 ╰──────────────────────────────────────────────────── Enter the option number ─╯
@@ -439,6 +453,7 @@ Option **5** opens diagnostics, RF helpers, HTML report, probe SSIDs, and the se
 │ 20  Probe SSIDs                                                              │
 │ 22  Rogue AP detector                                                        │
 │ 23  Import external scan                                                     │
+│ 24  Lab toolkit                                                              │
 ╰─────────────────────────────────────────────────────────────── 0  Main menu ─╯
 ~~~
 
@@ -516,6 +531,22 @@ The JSON payload has a stable `schema`, sorted keys and no raw log lines; the CS
 6 Manage attachments  0 Back
 ~~~
 
+### Lab toolkit (Tools 24)
+
+One submenu for the utilities that keep a lab maintainable:
+
+| Entry | What it does |
+|-------|----------------|
+| **1 Environment doctor** | Read-only diagnosis: Python version, required/optional tools, root, `rfkill`, regulatory domain, `iw phy` bands, hashcat backend, free disk and virtual environment. Also available without the TUI as `python3 wifiangel.py --doctor` (exit 0 = no failures, 1 = failures, 2 = bad arguments). |
+| **2 Compare two exports** | Picks two `wifiangel_report.json` exports, shows a per-finding diff (added/removed/changed) and a one-line trend ("2 new results, 1 resolved, 0 regressed"), and can save the diff as JSON. |
+| **3 Export evidence bundle** | Writes one `.tar.gz` containing the selected files plus `SHA256SUMS` and `bundle_manifest.json`, then verifies it by re-reading and re-hashing. Refuses to overwrite and never follows a symlink. |
+| **4 Merge capture hashes** | Combines `.22000`/`.16800` files for all targets, de-duplicates records, warns about one BSSID with several ESSIDs, and writes a merged hash with `0600`. |
+| **5 WPS PIN runner** | Derives the default-PIN candidates and drives `reaver` with a hard attempt and wall-clock cap; it stops on the first rate-limit signal instead of hammering the AP, and never logs a recovered PSK. |
+| **6 Retention preview** | Read-only plan (old vs protected vs deletable, with byte totals), then **two** confirmations before anything is deleted. Items referenced by an evidence manifest, a scope record or a pending hashcat job — and the newest N per folder — are protected. |
+| **7 Radio role planner** | Maps adapters to capture / lab AP / MITM / scan roles and states which combinations can run in parallel. |
+| **8 User commands** | Runs named argv commands declared in `[[commands]]` in the config file, through the same runner (so dry-run journals them and timeouts apply). |
+| **9 Scheduled checks** | Stores named check plans, shows when each is due, and runs a due plan only after confirmation. Recording happens on demand when the screen is opened — there is deliberately no background scheduler. |
+
 ### External scans and language
 
 - **Tools 23 Import external scan** accepts a Kismet `.netxml`, a Wigle CSV or an airodump CSV, previews the networks and merges them after confirmation. Existing records are kept and only missing fields are filled, so an imported file cannot downgrade richer live data. Each import appends a provenance entry with the file's SHA-256 to `logs/<session>/imports.json`; symlinks, unknown formats and files over 8 MiB are refused.
@@ -582,6 +613,10 @@ See [Using the application](#using-the-application) for current text examples. T
 | `handshake/**/capture_manifest.evidence.json` | SHA-256 evidence manifest for a capture tree (path, size, digest) |
 | `logs/<session>/scope.json` | Authorized-test scope record (operator, reference, targets, time limit) |
 | `logs/<session>/imports.json` | Provenance of imported external scan files (format, path, SHA-256, count) |
+| `logs/<session>/scan.json` | Persisted scan snapshot used by **Resume last scan** |
+| `logs/<session>/target_notes.json` | Operator notes per BSSID, included in the private report |
+| `logs/<session>/schedule.json` | Scheduled check plans and their bounded run history |
+| `logs/<session>/wifiangel_bundle_<timestamp>.tar.gz` | Evidence handoff bundle with `SHA256SUMS` |
 | `handshake/<ssid>_<bssid>_<timestamp>/capture_manifest.json` | Advanced handshake session manifest with quality history, deauth strategy, targeted clients, artifacts, and optional hashcat job metadata |
 | `tmp/` | Temporary **`airodump-ng`** prefixes and scratch files |
 | `auto_hack_sessions/` | Timestamped automated assessment outputs and reports |
@@ -607,6 +642,10 @@ See [Using the application](#using-the-application) for current text examples. T
 | `wifi/timeline.py` | Chronological, redacted session timeline |
 | `wifi/importers.py` | Kismet/Wigle/airodump import parsing |
 | `reports/json_export.py` | Stable JSON/CSV export and payload diff |
+| `reports/bundle.py` | Evidence bundle writer and verifier |
+| `wifi/doctor.py` | Read-only environment checks |
+| `wifi/hashmerge.py` | PMKID/EAPOL record parsing, dedup and merge |
+| `app/controllers/lab_toolkit.py` | Lab toolkit submenu with lazy loading |
 | `config/settings.py` | Layered settings loader (defaults → TOML → env → overrides) |
 | `adapters/system_tools/` | `CommandRunner`, `WiFiAdapterManager`, speed/ping helpers |
 | `attacks/` | External command builders, output parsers, and hashcat job store |

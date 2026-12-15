@@ -181,9 +181,14 @@ def test_fallback_parser_rejects_unsupported_values(tmp_path, monkeypatch):
     from config import settings as module
 
     monkeypatch.setattr(module, "tomllib", None)
+    # Arrays parse (operator commands need them) but a scalar setting must not
+    # accept one.
     path = _write(tmp_path, "[wifiangel]\nwordlist = [1, 2]\n")
-    with pytest.raises(ConfigError, match="Unsupported value"):
+    with pytest.raises(ConfigError, match="single value"):
         load_settings(path=path, env={})
     broken = _write(tmp_path, "[wifiangel]\nbroken line\n")
     with pytest.raises(ConfigError, match="key = value"):
         load_settings(path=broken, env={})
+    nested = _write(tmp_path, "[wifiangel]\nwordlist = [[1]]\n")
+    with pytest.raises(ConfigError):
+        load_settings(path=nested, env={})

@@ -301,12 +301,18 @@ def run_generate_session_report(app) -> None:
     )
     if choice == "cancel":
         return
-    # Keep the session's rogue AP findings and capture evidence visible.
+    # Keep the session's rogue AP findings, notes and capture evidence visible.
     app.logger.rogue_findings = tuple(getattr(app, "rogue_findings", ()) or ())
+    notebook = getattr(app, "target_notes", None)
+    app.logger.target_notes = tuple(notebook.all()) if notebook is not None else ()
     if choice == "private":
         _refresh_evidence_manifest(app)
     path = app.logger.generate_report(
-        networks=networks, lab_sessions=attachments or None, masked=choice == "masked"
+        networks=networks,
+        lab_sessions=attachments or None,
+        masked=choice == "masked",
+        # The report follows the menu language unless WIFIANGEL_LANG overrides.
+        language=getattr(app, "language", None),
     )
     app.console.print("[success]HTML report saved[/]", literal(path))
     app.logger.info("Session HTML report generated: %s", path)

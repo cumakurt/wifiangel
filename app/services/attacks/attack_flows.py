@@ -22,7 +22,7 @@ from rich.table import Table
 from adapters.system_tools import terminate_process
 from app.ui import BORDER_STYLE
 from app.safety import sanitize_filename
-from app.services.attacks.capture_guard import CaptureGuard, report_interruption
+from app.services.attacks.capture_guard import CaptureGuard, report_interruption, report_scope_expired
 from app.services.attacks.handshake_engine import (
     PMKID_SUFFIXES,
     discover_capture_files,
@@ -131,7 +131,7 @@ def run_pmkid_attack(app) -> None:
         )
         return table
 
-    guard = CaptureGuard(app)
+    guard = CaptureGuard(app, scope=getattr(app.logger, "scope", None))
     guard.start()
     try:
         process = spawn_process(
@@ -148,6 +148,9 @@ def run_pmkid_attack(app) -> None:
                 live.update(create_status_table())
                 if guard.lost():
                     report_interruption(app, guard)
+                    break
+                if guard.expired():
+                    report_scope_expired(app, guard)
                     break
                 if process.poll() is not None:
                     app.console.print("\n[warning]hcxdumptool exited unexpectedly.[/]")
@@ -533,6 +536,8 @@ def run_hybrid_attack(app) -> None:
                     f"Hybrid: PMKID saved to {pmkid_hash} (continuing until Ctrl+C)",
                 )
 
+    guard = CaptureGuard(app, scope=getattr(app.logger, "scope", None))
+    guard.start()
     try:
         # Deauth runs once, before airodump-ng starts, and is bounded so a slow
         # aireplay call never stalls the live refresh loop.
@@ -563,6 +568,9 @@ def run_hybrid_attack(app) -> None:
                 if dump_proc.poll() is not None:
                     app.console.print("\n[warning]airodump-ng exited unexpectedly.[/]")
                     break
+                if guard.expired():
+                    report_scope_expired(app, guard)
+                    break
                 check_for_new_clients()
                 now = time.time()
                 if now - last_convert >= convert_interval:
@@ -577,11 +585,12 @@ def run_hybrid_attack(app) -> None:
         else:
             app.console.print("\n[bold yellow]Attack stopped by user. No captures were made.[/]")
     finally:
+        guard.stop()
         terminate_process(dump_proc)
 
         # The radio is free again; the PMKID phase runs strictly after airodump
         # and is skipped on user abort so Ctrl+C stays responsive.
-        if not pmkid_found and not cancelled:
+        if not pmkid_found and not cancelled and not guard.expired():
             run_hybrid_pmkid_phase(app, pmkid_pcapng, network["channel"])
             check_for_handshake()
 

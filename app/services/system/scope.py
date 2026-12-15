@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -136,9 +136,34 @@ class SessionScope:
         return max(0, int(self.time_limit_minutes * 60 - elapsed))
 
 
+def scope_deadline(scope: SessionScope | None) -> datetime | None:
+    """Return the recorded end of the authorized window, or None without a limit."""
+    if scope is None or scope.time_limit_minutes <= 0 or not scope.started:
+        return None
+    try:
+        started = datetime.fromisoformat(scope.started)
+    except ValueError:
+        return None
+    return started + timedelta(minutes=scope.time_limit_minutes)
+
+
 def scope_expired(scope: SessionScope, now: datetime) -> bool:
     remaining = scope.remaining_seconds(now)
     return remaining is not None and remaining <= 0
+
+
+def describe_remaining(scope: SessionScope | None, now: datetime | None = None) -> str:
+    """Short, human-readable state of the recorded time limit."""
+    if scope is None:
+        return "no limit"
+    current = now if now is not None else datetime.now().astimezone()
+    remaining = scope.remaining_seconds(current)
+    if remaining is None:
+        return "no limit"
+    if remaining <= 0:
+        return "expired"
+    minutes = (remaining + 59) // 60
+    return f"{minutes} min left"
 
 
 def prompt_scope(app, *, targets: Iterable[str], interface: str) -> SessionScope | None:

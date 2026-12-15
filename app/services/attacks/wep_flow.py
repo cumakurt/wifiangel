@@ -16,7 +16,7 @@ from rich.table import Table
 
 from adapters.system_tools import terminate_process
 from app.safety import sanitize_filename
-from app.services.attacks.capture_guard import CaptureGuard, report_interruption
+from app.services.attacks.capture_guard import CaptureGuard, report_interruption, report_scope_expired
 from app.services.attacks.handshake_engine import spawn_process
 from app.services.runtime_helpers import require_selected_network
 from app.ui import BORDER_STYLE, render_playbook_panel
@@ -137,6 +137,9 @@ def collect_ivs(
                 if guard is not None and guard.lost():
                     app.console.print("\n[bold red]Adapter changed; stopping IV collection.[/]")
                     break
+                if guard is not None and guard.expired():
+                    report_scope_expired(app, guard)
+                    break
                 if replay is not None and replay.poll() is not None:
                     app.console.print("\n[warning]aireplay-ng exited; keeping the capture window open.[/]")
                     replay = None
@@ -256,7 +259,7 @@ def run_wep_attack(app) -> None:
     key: Optional[str] = None
     iv_count = 0
     dump_proc = None
-    guard = CaptureGuard(app)
+    guard = CaptureGuard(app, scope=getattr(app.logger, "scope", None))
     guard.start()
 
     try:
@@ -287,6 +290,8 @@ def run_wep_attack(app) -> None:
             )
         if guard.lost():
             report_interruption(app, guard)
+        elif guard.expired():
+            report_scope_expired(app, guard)
         else:
             app.console.print(
                 f"[info]Collecting IVs for {int(WEP_COLLECT_SECONDS)} s with ARP replay...[/]"

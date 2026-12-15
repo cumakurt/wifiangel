@@ -123,8 +123,8 @@ def load_settings(
     return replace(settings, source="+".join(sources))
 
 
-def read_config_file(path: Path) -> dict[str, Any]:
-    """Parse a TOML settings file; a missing file is an error here."""
+def read_document(path: Path) -> dict[str, Any]:
+    """Parse a whole TOML file (settings plus any operator sections)."""
     target = Path(path)
     if not target.is_file():
         raise ConfigError(f"Configuration file not found: {target}")
@@ -134,10 +134,15 @@ def read_config_file(path: Path) -> dict[str, Any]:
         text = target.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         raise ConfigError(f"Could not read {target}: {exc}") from exc
-    raw = _parse_toml(text, source=str(target))
-    table = raw.get("wifiangel", raw)
+    return _parse_toml(text, source=str(target))
+
+
+def read_config_file(path: Path) -> dict[str, Any]:
+    """Parse a TOML settings file; a missing file is an error here."""
+    raw = read_document(path)
+    table = raw.get("wifiangel", {})
     if not isinstance(table, dict):
-        raise ConfigError(f"[wifiangel] in {target} must be a table")
+        raise ConfigError(f"[wifiangel] in {path} must be a table")
     return _flatten(table)
 
 
@@ -164,6 +169,28 @@ def _parse_toml_subset(text: str, *, source: str) -> dict[str, Any]:
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
+        if line.startswith("[[") and line.endswith("]]"):
+            name = line[2:-2].strip()
+            if not name:
+                raise ConfigError(f"Invalid array table header on line {number} of {source}")
+            parent = root
+            parts = [part.strip() for part in name.split(".")]
+            for part in parts[:-1]:
+                nested = parent.setdefault(part, {})
+                if not isinstance(nested, dict):
+                    raise ConfigError(
+                        f"Table {name} conflicts with a value on line {number} of {source}"
+                    )
+                parent = nested
+            bucket = parent.setdefault(parts[-1], [])
+            if not isinstance(bucket, list):
+                raise ConfigError(
+                    f"Array table {name} conflicts with a non-list value on line {number} of {source}"
+                )
+            entry: dict[str, Any] = {}
+            bucket.append(entry)
+            table = entry
+            continue
         if line.startswith("[") and line.endswith("]"):
             name = line[1:-1].strip()
             if not name or any(part.strip() == "" for part in name.split(".")):
@@ -184,6 +211,8 @@ def _parse_toml_subset(text: str, *, source: str) -> dict[str, Any]:
 
 
 def _parse_scalar(value: str, *, number: int, source: str) -> Any:
+    if value.startswith("["):
+        return _parse_array(value, number=number, source=source)
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
         return value[1:-1]
     lowered = value.lower()
@@ -200,6 +229,39 @@ def _parse_scalar(value: str, *, number: int, source: str) -> Any:
             f"Unsupported value on line {number} of {source}: {value!r} "
             "(use a quoted string, integer, float or boolean)"
         ) from None
+
+
+def _parse_array(value: str, *, number: int, source: str) -> list[Any]:
+    """Parse a one-line array of strings/numbers (no nesting, no trailing commas)."""
+    if not value.endswith("]"):
+        raise ConfigError(f"Unterminated array on line {number} of {source}")
+    body = value[1:-1].strip()
+    if not body:
+        return []
+    items: list[Any] = []
+    current: list[str] = []
+    quote = ""
+    for char in body:
+        if quote:
+            current.append(char)
+            if char == quote:
+                quote = ""
+            continue
+        if char in ("'", '"'):
+            quote = char
+            current.append(char)
+            continue
+        if char == ",":
+            items.append("".join(current).strip())
+            current = []
+            continue
+        current.append(char)
+    if quote:
+        raise ConfigError(f"Unterminated string on line {number} of {source}")
+    tail = "".join(current).strip()
+    if tail:
+        items.append(tail)
+    return [_parse_scalar(item, number=number, source=source) for item in items if item != ""]
 
 
 def values_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -249,6 +311,10 @@ def _apply(settings: Settings, values: Mapping[str, Any], *, source: str) -> Set
 
 
 def _coerce(name: str, raw: Any) -> Any:
+    # Settings are scalars; an array here means the key was used for something
+    # else (operator commands live in [[commands]]).
+    if isinstance(raw, (list, tuple, dict)):
+        raise ConfigError(f"{name} expects a single value, not a list or table")
     if name in _PATH_SETTINGS:
         text = str(raw).strip()
         if not text:

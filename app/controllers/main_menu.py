@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import subprocess
 import threading
+from datetime import datetime
+from pathlib import Path
 
 from rich.markup import escape
 from rich.prompt import Prompt
 
 from app.i18n import current_language, language_label, t
 from app.privacy import log_line
+from app.services.runtime_helpers import ensure_networks_lock, selected_network_record
 from app.services.system.lifecycle_service import stop_scan
 from app.ui import render_menu_panel
 
@@ -53,6 +56,8 @@ def render_main(console, interface, mode, scanning=False, *, dry_run=False, scan
             ("8", t("Toggle dry-run rehearsal", language=language)),
             ("9", t("Scan band: {band} (abg / abg6)", language=language, band=scan_band)),
             ("l", t("Language: {name}", language=language, name=language_label(language))),
+            ("r", t("Resume last scan", language=language)),
+            ("n", t("Add target note", language=language)),
             ("0", t("Exit", language=language)),
         ],
         foot_hint=t("Enter the option number", language=language),
@@ -76,6 +81,150 @@ def _set_dry_run(app, enabled: bool) -> None:
         setter(enabled)
 
 
+def _session_log_dir(app) -> Path | None:
+    """Return the current session log directory when it is a real path."""
+    candidate = getattr(getattr(app, "logger", None), "log_dir", None)
+    if isinstance(candidate, (str, Path)):
+        return Path(candidate)
+    return None
+
+
+def _logs_root(app) -> Path:
+    log_dir = _session_log_dir(app)
+    if log_dir is not None:
+        return log_dir.parent
+    from config import LOGS_ROOT
+
+    return Path(LOGS_ROOT)
+
+
+def _persist_scan_snapshot(app) -> Path | None:
+    """Write the current scan to this session's log directory; never fatal."""
+    from app.services.network.scan_store import (
+        default_snapshot_path,
+        snapshot_payload,
+        write_snapshot,
+    )
+
+    log_dir = _session_log_dir(app)
+    if log_dir is None:
+        return None
+    with ensure_networks_lock(app):
+        networks = getattr(app, "networks", None)
+        payload = snapshot_payload(
+            networks if isinstance(networks, dict) else {},
+            captured_at=datetime.now(),
+            interface=getattr(app, "interface_name", None),
+            band=getattr(app, "scan_band", None),
+        )
+    path = default_snapshot_path(log_dir)
+    try:
+        write_snapshot(path, payload)
+    except OSError as exc:
+        app.console.print("[warning]Could not save the scan snapshot. See the session log.[/]")
+        app.logger.warning("Scan snapshot write failed: %s", exc)
+        return None
+    app.last_scan_snapshot = str(path)
+    app.console.print(f"[success]Scan snapshot saved[/] [meta]{escape(str(path))}[/]")
+    app.logger.info("Scan snapshot saved to %s", path)
+    return path
+
+
+def _newest_snapshot(root: Path) -> Path | None:
+    try:
+        candidates = [
+            path
+            for path in Path(root).glob("*/scan.json")
+            if path.is_file() and not path.is_symlink()
+        ]
+    except OSError:
+        return None
+    newest: tuple[int, Path] | None = None
+    for path in candidates:
+        try:
+            modified = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        if newest is None or modified > newest[0]:
+            newest = (modified, path)
+    return None if newest is None else newest[1]
+
+
+def _resume_last_scan(app) -> None:
+    """Merge the newest saved snapshot into the live network store."""
+    from app.services.network.scan_store import (
+        merge_networks,
+        networks_from_payload,
+        read_snapshot,
+    )
+
+    path = _newest_snapshot(_logs_root(app))
+    if path is None:
+        app.console.print("[warning]No saved scan snapshot was found. Run a scan first.[/]")
+        return
+    payload = read_snapshot(path)
+    if payload is None:
+        app.console.print("[warning]The saved scan snapshot is missing or unreadable.[/]")
+        return
+    loaded = networks_from_payload(payload)
+    if not loaded:
+        app.console.print("[warning]The saved scan snapshot contains no networks.[/]")
+        return
+    with ensure_networks_lock(app):
+        current = getattr(app, "networks", None)
+        if not isinstance(current, dict):
+            current = {}
+            app.networks = current
+        merged = merge_networks(current, loaded)
+        current.clear()
+        current.update(merged)
+    app.last_scan_snapshot = str(path)
+    app.console.print(
+        f"[success]Restored {len(loaded)} networks[/] "
+        f"[meta]from[/] [cyan]{escape(str(path))}[/]"
+    )
+    app.logger.info("Resumed scan snapshot %s (%d networks)", path, len(loaded))
+
+
+def _add_target_note(app) -> None:
+    """Prompt for a note on the selected target (or an explicit BSSID) and save it."""
+    from app.services.system.notes import NoteBook, notes_path, save
+
+    record = selected_network_record(app)
+    if record is not None:
+        bssid, row = record
+        ssid = str(row.get("ssid") or "")
+    else:
+        bssid = Prompt.ask("[heading]BSSID[/]", default="", console=app.console).strip()
+        ssid = ""
+        if not bssid:
+            app.console.print("[warning]A target BSSID is required for a note.[/]")
+            return
+
+    text = Prompt.ask("[heading]Note[/]", console=app.console)
+    notebook = getattr(app, "target_notes", None)
+    if not isinstance(notebook, NoteBook):
+        notebook = NoteBook()
+        app.target_notes = notebook
+    try:
+        note = notebook.add(bssid, ssid, text)
+    except ValueError as exc:
+        app.console.print(f"[warning]{escape(str(exc))}[/]")
+        return
+
+    log_dir = _session_log_dir(app)
+    if log_dir is not None:
+        try:
+            save(notes_path(log_dir), notebook)
+            app.logger.info("Target note saved for %s", note.bssid)
+        except OSError as exc:
+            app.console.print("[warning]The note was kept in memory but could not be saved.[/]")
+            app.logger.warning("Target note save failed: %s", exc)
+    app.console.print(
+        f"[success]Note recorded[/] [cyan]{escape(note.bssid)}[/] · {escape(note.text)}"
+    )
+
+
 def run_main_menu(app) -> None:
     while True:
         app.current_menu = "main"
@@ -93,8 +242,8 @@ def run_main_menu(app) -> None:
             choice = Prompt.ask(
                 f"[heading]{t('Option', language=language)}[/]", console=app.console
             ).strip()
-            if choice not in set("0123456789l"):
-                app.console.print("[warning]Choose an option from 0 to 9.[/]")
+            if choice not in set("0123456789lnr"):
+                app.console.print("[warning]Choose an option from 0 to 9, l, n, or r.[/]")
                 continue
             if choice == "l":
                 language = "en" if language == "tr" else "tr"
@@ -102,6 +251,12 @@ def run_main_menu(app) -> None:
                 app.console.print(
                     f"[info]{t('Language', language=language)}:[/] [cyan]{language_label(language)}[/]"
                 )
+                continue
+            if choice == "r":
+                _resume_last_scan(app)
+                continue
+            if choice == "n":
+                _add_target_note(app)
                 continue
             if choice in {"1", "4", "6", "7"} and not stop_scan(app):
                 continue
@@ -134,6 +289,7 @@ def run_main_menu(app) -> None:
                 except KeyboardInterrupt:
                     app.console.print("\n[bold yellow]Stopping network scan...[/]")
                     stop_scan(app)
+                _persist_scan_snapshot(app)
                 continue
             elif choice == "3":
                 app.select_target_network()

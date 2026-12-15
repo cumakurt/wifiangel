@@ -161,3 +161,26 @@ def test_sweep_channels_is_ordered_and_opt_in():
     extended = sweep_channels(include_6ghz=True)
     assert extended[-1] == CHANNELS_6GHZ[-1]
     assert set(extended[: len(base)]) <= set(extended)
+
+
+def test_iw_phy_ignores_sizes_that_look_like_frequencies():
+    """`Max AMSDU length: 7935 bytes` must not be read as a 6 GHz channel."""
+    output = """
+	Wiphy phy0
+		Max AMSDU length: 7935 bytes
+		Maximum RX AMPDU length 65535 bytes (exponent: 0x003)
+		Max MPDU length: 11454
+		max scan plan interval: 65535
+"""
+    assert parse_iw_phy_bands(output) == ()
+    assert parse_iw_phy_6ghz_support(output) is False
+
+
+def test_iw_phy_requires_the_mhz_unit():
+    output = """
+			* 2412 MHz [1]
+				STBC Tx <= 80MHz
+			* 5180 MHz [36]
+			* 5955 MHz [1]
+"""
+    assert parse_iw_phy_bands(output) == (BAND_2GHZ, BAND_5GHZ, BAND_6GHZ)
