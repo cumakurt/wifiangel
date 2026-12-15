@@ -234,6 +234,20 @@ def test_deduplicate_keeps_strongest_signal():
     assert len(deduplicate([network(-40, "Office"), network(-30, "Guest")])) == 2
 
 
+class CountingLock:
+    """Minimal lock stand-in that counts how often the merge enters it."""
+
+    def __init__(self) -> None:
+        self.entries = 0
+
+    def __enter__(self):
+        self.entries += 1
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        return False
+
+
 def test_import_file_merges_without_clobbering_existing_fields(tmp_path):
     existing_first = datetime(2024, 1, 1, 12, 0, 0)
     richer = {
@@ -248,10 +262,13 @@ def test_import_file_merges_without_clobbering_existing_fields(tmp_path):
         "last_seen": existing_first,
     }
     app = make_app(tmp_path, {"aa:bb:cc:dd:ee:01": richer})
+    lock = CountingLock()
+    app._networks_lock = lock
     path = write(tmp_path / "capture.netxml", KISMET_XML)
 
     merged = import_file(app, path)
 
+    assert lock.entries == 1
     assert merged == 2  # the existing record gets only missing keys; the hidden one is new
     assert "aa:bb:cc:dd:ee:01" in app.networks
     assert richer["ssid"] == "Live-Net"
@@ -260,6 +277,8 @@ def test_import_file_merges_without_clobbering_existing_fields(tmp_path):
     assert richer["clients"] == {"aa:bb:cc:dd:ee:99"}
     assert richer["wps"] is True
     assert richer["data_packets"] == 250
+    assert richer["first_seen"] is existing_first
+    assert richer["last_seen"] is existing_first
     assert richer["source"] == "kismet_netxml"
 
     added = app.networks["aa:bb:cc:dd:ee:02"]
@@ -267,7 +286,7 @@ def test_import_file_merges_without_clobbering_existing_fields(tmp_path):
     assert added["clients"] == set()
     assert added["data_packets"] == 0
 
-    assert hasattr(app, "_networks_lock")
+    assert app._networks_lock is lock
 
 
 def test_import_file_writes_provenance_with_sha256(tmp_path):
