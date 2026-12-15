@@ -11,6 +11,7 @@ from rich.prompt import Prompt
 from rich.table import Table
 
 from app.ui import BORDER_STYLE, render_playbook_panel
+from app.ui.components import literal, safe
 from app.services.runtime_helpers import snapshot_networks
 from wifi.channel_hopper import build_adaptive_channel_plan
 from wifi.playbook import recommend_assessment
@@ -98,13 +99,13 @@ def run_select_target_network(app) -> None:
         playbook = recommend_assessment(network)
         table.add_row(
             str(idx),
-            bssid,
-            network["ssid"],
+            literal(bssid),
+            literal(network["ssid"]),
             str(network["channel"]),
             str(network["signal"]),
-            network["cipher"],
+            literal(network["cipher"]),
             str(len(network["clients"])),
-            playbook.module_id,
+            literal(playbook.module_id),
         )
 
     app.console.print(table)
@@ -118,7 +119,10 @@ def run_select_target_network(app) -> None:
             app.selected_network = networks[choice - 1][0]
             network = networks[choice - 1][1]
             playbook = recommend_assessment(network)
-            app.console.print(f"\n[success]Selected network: {network['ssid']} ({app.selected_network})[/]")
+            app.console.print(
+                f"\n[success]Selected network: {safe(network['ssid'])} "
+                f"({safe(app.selected_network)})[/]"
+            )
             render_playbook_panel(app.console, playbook)
             app.logger.info(
                 f"Selected target network: {network['ssid']} ({app.selected_network}) "

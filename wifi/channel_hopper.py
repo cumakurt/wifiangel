@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 
 from config.defaults import CHANNELS_2GHZ_SCAN_ORDER, CHANNELS_5GHZ, CHANNELS_6GHZ
-from wifi.bands import BAND_2GHZ, BAND_5GHZ, BAND_6GHZ, band_for_channel
+from wifi.bands import BAND_2GHZ, BAND_6GHZ, band_for_channel
 
 
 @dataclass(frozen=True)

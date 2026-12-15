@@ -46,7 +46,9 @@ def hashcat_crack(
         command.append("--force")
     command.append(str(hash_file))
     if int(attack_mode) == 3:
-        command.append(str(mask or ""))
+        if not mask:
+            raise ValueError("attack_mode 3 requires a mask")
+        command.append(str(mask))
     else:
         command.append(str(wordlist or ""))
         if rules:

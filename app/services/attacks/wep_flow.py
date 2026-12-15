@@ -20,6 +20,7 @@ from app.services.attacks.capture_guard import CaptureGuard, report_interruption
 from app.services.attacks.handshake_engine import spawn_process
 from app.services.runtime_helpers import require_selected_network
 from app.ui import BORDER_STYLE, render_playbook_panel
+from app.ui.components import safe
 from attacks.commands import (
     aircrack_wep_ptw,
     airodump_capture,
@@ -202,7 +203,7 @@ def _render_result(
     table.add_column("IVs", style="yellow", justify="right")
     table.add_column("Key", style="green")
     table.add_row(
-        f"{network.get('ssid', 'Unknown')} ({bssid})",
+        f"{safe(network.get('ssid', 'Unknown'))} ({safe(bssid)})",
         str(channel),
         str(capture_file) if capture_file else "not found",
         str(iv_count),

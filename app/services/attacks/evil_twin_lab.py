@@ -9,7 +9,6 @@ from typing import Callable, Optional, Sequence
 
 from wifi.bands import (
     BAND_2GHZ,
-    BAND_5GHZ,
     BAND_6GHZ,
     band_for_channel,
     hostapd_band_token,

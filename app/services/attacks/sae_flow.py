@@ -23,6 +23,7 @@ from app.services.attacks.handshake_engine import (
 )
 from app.services.runtime_helpers import require_selected_network
 from app.ui import BORDER_STYLE, render_playbook_panel
+from app.ui.components import safe
 from attacks.commands import hcxdumptool_capture, hcxpcapngtool_convert
 from config import HANDSHAKE_DIR, TMP_DIR
 from wifi.bands import BAND_2GHZ, band_for_channel, is_valid_channel
@@ -269,7 +270,7 @@ def _render_sae_result(
     table.add_column("Hash", style="white")
     table.add_column("Status", style="green")
     table.add_row(
-        f"{network.get('ssid', 'Unknown')} ({bssid})",
+        f"{safe(network.get('ssid', 'Unknown'))} ({safe(bssid)})",
         str(channel),
         str(pcapng_file),
         str(hash_file),

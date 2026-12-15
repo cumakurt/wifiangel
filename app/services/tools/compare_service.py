@@ -239,7 +239,7 @@ def _export_table(exports: tuple[Path, ...], payloads: list[dict[str, Any]]) -> 
     table.add_column("Date", style="yellow")
     table.add_column("Networks", style="green", justify="right")
     table.add_column("Results", style="green", justify="right")
-    for index, (path, payload) in enumerate(zip(exports, payloads), 1):
+    for index, (path, payload) in enumerate(zip(exports, payloads, strict=False), 1):
         table.add_row(
             str(index),
             escape_markup(str(path)),

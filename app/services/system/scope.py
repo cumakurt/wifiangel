@@ -194,7 +194,8 @@ def prompt_scope(app, *, targets: Iterable[str], interface: str) -> SessionScope
             interface=_clean(interface, limit=_INTERFACE_LIMIT, field_name="Interface"),
             started=datetime.now().astimezone().isoformat(timespec="seconds"),
             time_limit_minutes=limit,
-            dry_run=False,
+            # A rehearsal must not be recorded as a live assessment.
+            dry_run=bool(getattr(app, "dry_run", False)),
         )
     except ValueError as exc:
         app.console.print(f"[warning]{exc}. Scope was not recorded.[/]")

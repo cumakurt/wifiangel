@@ -52,3 +52,12 @@ jobs:
       - name: Settings smoke check
         run: |
           python -c "from config import load_settings; s = load_settings(env={}); assert s.scan_band in {'abg','abg6','bg','a'}; print(s.source)"
+
+      - name: Lint (errors, pyflakes and likely-bug rules)
+        run: |
+          python -m pip install ruff
+          python -m ruff check app wifi attacks config reports cleanup adapters --select F,E9,B
+
+      - name: Doctor runs read-only
+        run: |
+          python wifiangel.py --doctor || test $? -eq 1

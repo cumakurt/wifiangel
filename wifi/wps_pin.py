@@ -22,7 +22,7 @@ def _require_digits(value: str, length: int) -> str:
 def wps_checksum(pin_first_seven: str) -> int:
     """Return the WPS checksum digit for a seven-digit PIN prefix."""
     digits = _require_digits(pin_first_seven, 7)
-    total = sum(int(digit) * weight for digit, weight in zip(digits, _CHECKSUM_WEIGHTS))
+    total = sum(int(digit) * weight for digit, weight in zip(digits, _CHECKSUM_WEIGHTS, strict=False))
     return (10 - (total % 10)) % 10
 
 

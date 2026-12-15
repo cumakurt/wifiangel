@@ -80,6 +80,18 @@ def literal(value: object) -> Text:
     return Text(log_line(value))
 
 
+def safe(value: object) -> str:
+    """Escape an external string for use inside Rich markup.
+
+    SSIDs, ciphers and vendor strings come from the air, so a name like ``[/]``
+    or ``[bold]`` must never be interpreted as markup: Rich raises
+    ``MarkupError`` for an unbalanced tag, which would abort the module (and,
+    from a controller, the whole TUI). Use this for any *value* interpolated
+    into a markup string; use :func:`literal` when a ``Text``/cell is accepted.
+    """
+    return escape(log_line(value))
+
+
 def create_scan_results_table() -> Table:
     """Live scan table styling."""
     table = Table(

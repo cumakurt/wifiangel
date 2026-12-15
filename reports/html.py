@@ -235,7 +235,7 @@ def _results_section(results, language="en"):
         if isinstance(item, dict):
             data = item
         elif isinstance(item, (tuple, list)) and len(item) == 4:
-            data = dict(zip(("module", "target", "status", "detail"), item))
+            data = dict(zip(("module", "target", "status", "detail"), item, strict=False))
         else:
             data = _mapping(item)
         if data:

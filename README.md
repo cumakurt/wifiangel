@@ -189,6 +189,8 @@ These behaviors are covered by regression tests and hold even when a tool misbeh
 | Queue safety | A hashcat job store that cannot be parsed is left on disk and writes are refused. |
 | UI responsiveness | Long tool output is drained on a bounded reader thread, every probe has a timeout, and long-lived children are registered for session cleanup. |
 | Input bounds | Portal bodies, stored hits and concurrent connections, MITM host ranges, and log reads are all bounded. |
+| Untrusted names | SSIDs, ciphers and vendor strings from the air are rendered as literal text, so a beacon named `[/]` cannot raise a markup error or abort a module. |
+| Target verification | A handshake count only verifies the target when it appears on that BSSID's row of the `aircrack-ng` table; a count for another AP is not evidence. |
 | WEP result | A WEP key is only reported when it validates as 5/13 ASCII or 10/26 hex; the capture is kept otherwise. |
 | SAE result | The passive SAE/PMKID capture only reports success when the converted hash contains the target AP. |
 | EAP scope | MSCHAPv2 extraction only reads a local lab capture, writes evidence with mode 0600, and never contacts a real 802.1X network. |
@@ -663,15 +665,17 @@ See [Using the application](#using-the-application) for current text examples. T
 
 The offline checks run in both terminal themes with warnings treated as errors. They use synthetic data and simulated system results. They do not require an adapter. Use a Python environment with pytest and Rich.
 
-Development and CI dependencies live in `requirements-dev.txt` (`pytest`, `pytest-cov`, `hypothesis`).
+Development and CI dependencies live in `requirements-dev.txt` (`pytest`, `pytest-cov`, `hypothesis`, `ruff`).
 
 ~~~bash
 python3 -m pip install -r requirements-dev.txt
 python3 -m pytest tests -q                 # the suite only
 python3 -m pytest tests -q --cov            # with the coverage floor
+python3 -m ruff check app wifi attacks config reports cleanup adapters --select F,E9,B
+python3 wifiangel.py --doctor               # read-only environment diagnosis
 ~~~
 
-GitHub Actions runs the same suite on Python 3.10 through 3.13 for every push and pull request (`.github/workflows/tests.yml`). It compiles every package, checks the shell launcher with `bash -n`, runs the tests, and enforces the coverage floor in `.coveragerc`. No job needs a radio, root or network access.
+GitHub Actions runs the same suite on Python 3.10 through 3.13 for every push and pull request (`.github/workflows/tests.yml`). It compiles every package, checks the shell launcher with `bash -n`, runs the tests, enforces the coverage floor in `.coveragerc`, lints with `ruff --select F,E9,B` (real errors, undefined names and likely-bug rules) and runs `--doctor`. No job needs a radio, root or network access.
 
 ~~~bash
 bash scripts/check_offline.sh

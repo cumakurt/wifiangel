@@ -22,7 +22,14 @@ from app.safety import sanitize_filename
 from app.services.attacks.capture_guard import CaptureGuard, report_interruption, report_scope_expired
 from app.services.runtime_helpers import ensure_networks_lock, require_selected_network
 from app.ui import BORDER_STYLE, render_playbook_panel
-from attacks.commands import aireplay_deauth, airodump_capture, hcxdumptool_capture, hcxpcapngtool_convert
+from app.ui.components import literal
+from attacks.commands import (
+    aireplay_deauth,
+    airodump_capture,
+    hcxdumptool_capture,
+    hcxpcapngtool_convert,
+    hashcat_mode_for_hash_file,
+)
 from attacks.hashcat_jobs import CorruptJobStoreError, HashcatJobStore
 from config import DEFAULT_WORDLIST, HANDSHAKE_CAPTURE_TIMEOUT_SECONDS, HANDSHAKE_DIR, TMP_DIR
 from wifi.capture_quality import CaptureQualityReport, analyze_capture_quality
@@ -623,7 +630,14 @@ def queue_hashcat_job(hash_file: Path, *, logger=None) -> str:
         return ""
     store = HashcatJobStore(TMP_DIR / "hashcat_jobs.json")
     try:
-        job = store.create_job(hash_file=hash_file, wordlist=DEFAULT_WORDLIST, mode=22000, workload=3)
+        job = store.create_job(
+            hash_file=hash_file,
+            wordlist=DEFAULT_WORDLIST,
+            # A promoted artifact can be 16800 (PMKID) or 22000; using 22000
+            # unconditionally made hashcat reject the file immediately.
+            mode=hashcat_mode_for_hash_file(hash_file),
+            workload=3,
+        )
     except CorruptJobStoreError as exc:
         if logger is not None:
             logger.error(f"Hashcat job store is corrupt; refusing to overwrite: {exc}")
@@ -660,7 +674,7 @@ def _render_capture_status(session: CaptureSession, report: Optional[CaptureQual
     table.add_row(
         session.target.bssid,
         str(session.target.channel),
-        session.target.ssid,
+        literal(session.target.ssid),
         str(len(session.target.clients)),
         strategy.mode,
         str(session.deauth_bursts),

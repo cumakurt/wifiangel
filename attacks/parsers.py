@@ -23,12 +23,54 @@ PASSWORD_PATTERNS = (
 )
 
 
+_HANDSHAKE_COUNT = re.compile(r"(?<!\d)([1-9]\d*)\s+handshake", re.IGNORECASE)
+_MAC_IN_TEXT = re.compile(r"(?i)\b([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})\b")
+
+
+def _normalized_mac(value: str) -> str:
+    # Uppercase A-F must survive the strip, hence the explicit class.
+    return re.sub(r"[^0-9A-Fa-f]", "", value or "").lower()
+
+
 def has_aircrack_handshake(output: str, bssid: Optional[str] = None) -> bool:
-    if not re.search(r"(?<!\d)([1-9]\d*)\s+handshake", output, re.IGNORECASE):
+    """True when the output reports at least one handshake for the target.
+
+    ``aircrack-ng`` prints one line per BSSID in its network table, so a count
+    anywhere in the output is not evidence for a *specific* target: a file with
+    a handshake for another AP would pass. With a target BSSID we therefore
+    require the count on the same line as that BSSID (or, when the tool prints
+    no table, at least the target anywhere plus a count).
+    """
+    text = output or ""
+    target = _normalized_mac(bssid) if bssid else ""
+    table_lines: list[str] = []
+    fallback_count = False
+    for line in text.splitlines():
+        if not _HANDSHAKE_COUNT.search(line):
+            continue
+        fallback_count = True
+        macs = {_normalized_mac(mac) for mac in _MAC_IN_TEXT.findall(line)}
+        if macs:
+            table_lines.append(line)
+            if not target or target in macs:
+                return True
+        elif not target:
+            return True
+    if not fallback_count:
         return False
-    if bssid and bssid.lower() not in output.lower():
+    if not target:
+        return True
+    if table_lines:
+        # A per-BSSID table exists and the target is not one of its rows.
         return False
-    return True
+    # No BSSID column at all (older summaries); accept only if the target is
+    # named somewhere in the output.
+    return target in _normalized_mac_block(text)
+
+
+def _normalized_mac_block(text: str) -> str:
+    """All MAC-like tokens in the text, concatenated for a cheap containment test."""
+    return "".join(_normalized_mac(mac) for mac in _MAC_IN_TEXT.findall(text or ""))
 
 
 def parse_aircrack_network_info(output: str) -> Optional[AircrackNetworkInfo]:

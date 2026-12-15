@@ -78,3 +78,39 @@ Index number of target network ?
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HandshakeTargetMatchingTests(unittest.TestCase):
+    """A count for another AP must never verify the selected target."""
+
+    TABLE_OTHER = """
+      BSSID              ESSID                     Encryption
+ 1    11:22:33:44:55:66  OtherNet                  WPA (1 handshake)
+"""
+
+    def test_count_for_another_ap_is_not_target_evidence(self):
+        self.assertFalse(has_aircrack_handshake(self.TABLE_OTHER, "aa:bb:cc:dd:ee:ff"))
+
+    def test_count_on_the_target_row_is_evidence(self):
+        output = """
+      BSSID              ESSID                     Encryption
+ 1    AA:BB:CC:DD:EE:FF  Target                    WPA (1 handshake)
+ 2    11:22:33:44:55:66  OtherNet                  WPA (0 handshake)
+"""
+        self.assertTrue(has_aircrack_handshake(output, "aa:bb:cc:dd:ee:ff"))
+
+    def test_zero_on_the_target_row_is_not_evidence(self):
+        output = """
+      BSSID              ESSID                     Encryption
+ 1    AA:BB:CC:DD:EE:FF  Target                    WPA (0 handshake)
+ 2    11:22:33:44:55:66  OtherNet                  WPA (1 handshake)
+"""
+        self.assertFalse(has_aircrack_handshake(output, "aa:bb:cc:dd:ee:ff"))
+
+    def test_without_a_target_any_positive_count_counts(self):
+        self.assertTrue(has_aircrack_handshake(self.TABLE_OTHER))
+
+    def test_uppercase_and_plain_mac_forms_match(self):
+        output = "aa-bb-cc-dd-ee-ff  Target  WPA (3 handshake)"
+        self.assertTrue(has_aircrack_handshake(output, "AA:BB:CC:DD:EE:FF"))
+        self.assertTrue(has_aircrack_handshake(output, "aabbccddeeff"))

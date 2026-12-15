@@ -21,6 +21,7 @@ from rich.table import Table
 
 from adapters.system_tools import terminate_process
 from app.ui import BORDER_STYLE
+from app.ui.components import literal
 from app.safety import sanitize_filename
 from app.services.attacks.capture_guard import CaptureGuard, report_interruption, report_scope_expired
 from app.services.attacks.handshake_engine import (
@@ -81,6 +82,38 @@ def _convert_pmkid_capture(pcapng_file: Path, hash_file: Path) -> bool:
     return hash_file.exists() and hash_file.stat().st_size > 0
 
 
+def convert_pcapng_to_hash(app, pcapng_file: Path, hash_file: Path) -> bool:
+    """Convert a capture for cracking, reporting a missing hcxtools install.
+
+    ``hcxpcapngtool`` is an optional dependency, so selecting a ``.pcapng``
+    without it previously raised ``FileNotFoundError`` out of the dictionary
+    flow and aborted the whole TUI.
+    """
+    try:
+        subprocess.run(
+            hcxpcapngtool_convert(hash_file, pcapng_file),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
+    except FileNotFoundError:
+        app.console.print(
+            "[bold red]hcxpcapngtool is not installed; install hcxtools to convert "
+            "PCAPNG captures.[/]"
+        )
+        app.logger.error("hcxpcapngtool missing while converting %s", pcapng_file)
+        return False
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        app.console.print(f"[bold red]Conversion failed: {exc}[/]")
+        app.logger.error("PCAPNG conversion failed for %s: %s", pcapng_file, exc)
+        return False
+    if not hash_file.exists() or hash_file.stat().st_size == 0:
+        app.console.print("[bold red]Failed to convert PMKID file to hashcat format![/]")
+        return False
+    return True
+
+
 def run_pmkid_attack(app) -> None:
     """Run PMKID capture flow."""
     record = require_selected_network(app)
@@ -122,9 +155,9 @@ def run_pmkid_attack(app) -> None:
 
         status = "[bold green]PMKID Found! (Continuing...)" if pmkid_found else "[info]Capturing..."
         table.add_row(
-            bssid,
+            literal(bssid),
             str(network["channel"]),
-            network["ssid"],
+            literal(network["ssid"]),
             str(len(network["clients"])),
             status,
             elapsed_str,
@@ -251,7 +284,7 @@ def run_wps_attack(app) -> None:
                     if "WPS PIN:" in output or "WPA PSK:" in output:
                         app.console.print("[warning]Sensitive result masked.[/]")
                         break
-                    table.add_row(network["ssid"], "Running")
+                    table.add_row(literal(network["ssid"]), "Running")
                     live.update(table)
 
     except FileNotFoundError:
@@ -571,6 +604,9 @@ def run_hybrid_attack(app) -> None:
                 if guard.expired():
                     report_scope_expired(app, guard)
                     break
+                if guard.lost():
+                    report_interruption(app, guard)
+                    break
                 check_for_new_clients()
                 now = time.time()
                 if now - last_convert >= convert_interval:
@@ -613,7 +649,7 @@ def run_hybrid_attack(app) -> None:
         results_table.add_column("File", style="green")
 
         if handshake_found:
-            results_table.add_row("Handshake", "[success]Captured.[/]", str(final_handshake))
+            results_table.add_row("Handshake", "[success]Captured.[/]", literal(final_handshake))
         else:
             results_table.add_row("Handshake", "[error]Failed.[/]", "")
 
@@ -734,14 +770,7 @@ def run_dictionary_attack(app) -> None:
             if selected_file.suffix.lower() == ".pcapng":
                 output_file = selected_file.with_suffix(".22000")
                 app.console.print("[bold blue]Converting PCAPNG to hashcat format...[/]")
-                subprocess.run(
-                    hcxpcapngtool_convert(output_file, selected_file),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=60,
-                )
-                if not output_file.exists() or output_file.stat().st_size == 0:
-                    app.console.print("[bold red]Failed to convert PMKID file to hashcat format![/]")
+                if not convert_pcapng_to_hash(app, selected_file, output_file):
                     return
                 selected_file = output_file
         else:
@@ -753,14 +782,7 @@ def run_dictionary_attack(app) -> None:
             if selected_file.suffix.lower() == ".pcapng":
                 output_file = selected_file.with_suffix(".22000")
                 app.console.print("[bold blue]Converting PCAPNG to hashcat format...[/]")
-                subprocess.run(
-                    hcxpcapngtool_convert(output_file, selected_file),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=60,
-                )
-                if not output_file.exists() or output_file.stat().st_size == 0:
-                    app.console.print("[bold red]Failed to convert PMKID file to hashcat format![/]")
+                if not convert_pcapng_to_hash(app, selected_file, output_file):
                     return
                 selected_file = output_file
     else:

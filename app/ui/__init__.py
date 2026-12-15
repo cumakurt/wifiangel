@@ -6,6 +6,7 @@ from .components import (
     render_welcome_banner,
     target_banner,
     render_playbook_panel,
+    safe,
 )
 from .theme import BORDER_STYLE, M, TUI_THEME
 
@@ -17,5 +18,6 @@ __all__ = [
     "render_menu_panel",
     "render_playbook_panel",
     "render_welcome_banner",
+    "safe",
     "target_banner",
 ]

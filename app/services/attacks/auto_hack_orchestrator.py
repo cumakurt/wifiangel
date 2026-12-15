@@ -206,14 +206,20 @@ def run_auto_hack(app) -> None:
             score = len(network["clients"]) * 20
             signal_strength = abs(network["signal"])
             score += 15 if signal_strength < 60 else 10 if signal_strength < 70 else 5
-            if "WEP" in network["cipher"]:
+            # Most specific first: "WPA3" also contains "WPA", and "WPA2/WPA3"
+            # transition strings contain both, so a plain substring chain would
+            # never reach the WPA3 branch.
+            cipher = network["cipher"]
+            if "WEP" in cipher:
                 score += 30
-            elif "WPA" in network["cipher"] and "WPA2" not in network["cipher"]:
-                score += 20
-            elif "WPA2" in network["cipher"]:
-                score += 15
-            elif "WPA3" in network["cipher"]:
+            elif "WPA3" in cipher and "WPA2" in cipher:
+                score += 18  # transition mode: PSK clients may still complete EAPOL
+            elif "WPA3" in cipher:
                 score += 25
+            elif "WPA2" in cipher:
+                score += 15
+            elif "WPA" in cipher:
+                score += 20
             if network.get("wps", False):
                 score += 20
             scored_networks.append((bssid, network, score))

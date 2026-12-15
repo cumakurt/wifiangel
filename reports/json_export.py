@@ -197,7 +197,7 @@ def _result_rows(results: object) -> list[dict[str, str]]:
         if isinstance(item, Mapping):
             data = dict(item)
         elif isinstance(item, (tuple, list)) and len(item) == 4:
-            data = dict(zip(("module", "target", "status", "detail"), item))
+            data = dict(zip(("module", "target", "status", "detail"), item, strict=False))
         else:
             data = _mapping(item)
         if not data:

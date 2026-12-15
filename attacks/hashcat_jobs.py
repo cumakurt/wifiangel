@@ -97,8 +97,15 @@ class HashcatJobStore:
             return []
         jobs = []
         for item in raw:
-            if isinstance(item, dict):
+            if not isinstance(item, dict):
+                continue
+            try:
                 jobs.append(job_from_mapping(item))
+            except CorruptJobStoreError:
+                if strict:
+                    raise
+                # Listing tolerates a bad record; accepting a new job does not.
+                continue
         return jobs
 
     def _write_jobs_unlocked(self, jobs: list[HashcatJob]) -> None:
@@ -241,8 +248,14 @@ def _find_duplicate_in(
 
 
 def job_from_mapping(item: dict[str, Any]) -> HashcatJob:
-    """Build a job from persisted JSON, ignoring computed keys like command/restore_command."""
+    """Build a job from persisted JSON, ignoring computed keys like command/restore_command.
+
+    A hand-edited or older store may miss required fields; that is a corrupt
+    store, not a programming error, so it raises ``CorruptJobStoreError`` where
+    callers already handle it instead of a bare ``TypeError``.
+    """
     payload: dict[str, Any] = {}
+    missing: list[str] = []
     for field in fields(HashcatJob):
         if field.name in item:
             payload[field.name] = item[field.name]
@@ -250,7 +263,16 @@ def job_from_mapping(item: dict[str, Any]) -> HashcatJob:
             payload[field.name] = field.default
         elif field.default_factory is not MISSING:  # type: ignore[misc]
             payload[field.name] = field.default_factory()
-    return HashcatJob(**payload)
+        else:
+            missing.append(field.name)
+    if missing:
+        raise CorruptJobStoreError(
+            f"Hashcat job record is missing required field(s): {', '.join(sorted(missing))}"
+        )
+    try:
+        return HashcatJob(**payload)
+    except (TypeError, ValueError) as exc:
+        raise CorruptJobStoreError(f"Hashcat job record is invalid: {exc}") from exc
 
 
 def file_sha256(path: Path, *, chunk_size: int = 1024 * 1024) -> str:

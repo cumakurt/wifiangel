@@ -248,7 +248,12 @@ def terminate_process(process: Optional[subprocess.Popen], *, timeout: float = _
         process.terminate()
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=1)
+        try:
+            process.kill()
+            process.wait(timeout=1)
+        except (subprocess.TimeoutExpired, ProcessLookupError, OSError):
+            # Best-effort cleanup: a killed child that still will not reap must
+            # not raise out of a caller's finally block.
+            process.poll()
     except ProcessLookupError:
         process.poll()
